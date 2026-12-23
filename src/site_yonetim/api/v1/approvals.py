@@ -34,8 +34,10 @@ from site_yonetim.core.errors import ApiError, ForbiddenError, NotFoundError
 from site_yonetim.domain.access import Permission
 from site_yonetim.domain.approvals import (
     ACTION_LABELS,
+    CANNOT_DECIDE_MESSAGES,
     ActionType,
     ApprovalStatus,
+    CannotDecide,
     DayBasis,
     Decision,
     QuorumKind,
@@ -527,6 +529,15 @@ class ApprovalRequestOut(BaseModel):
     escalate_on: dt.date | None
     progress: str = Field(description='ör. "2/3 onay" — açık adım için')
     can_decide: bool = Field(description="oturumdaki kişi şimdi karar verebilir mi")
+    cannot_decide_reason: CannotDecide | None = Field(
+        default=None,
+        description="karar veremiyorsa neden (A-FN-03): not_pending · own_request · "
+        "already_decided · decided_by_delegate · role_changed · step_not_open · not_assigned · "
+        "not_an_approver; verebiliyorsa null",
+    )
+    cannot_decide_message: str | None = Field(
+        default=None, description="nedenin Türkçe açıklaması (ekranda gösterilir)"
+    )
     acting_for: str | None = Field(description="vekâleten karar verecekse asıl onaycı")
     can_withdraw: bool
     can_resubmit: bool
@@ -666,6 +677,7 @@ async def _request_out(
 ) -> ApprovalRequestOut:
     steps, history, progress = await _steps_out(ctx, request)
     slot = await svc.find_slot(ctx.session, request, user_id, now)
+    reason = await svc.cannot_decide(ctx.session, ctx.site, request, user_id, now)
     remind_on, escalate_on = svc.due_dates(request)
     return ApprovalRequestOut(
         id=request.id,
@@ -689,7 +701,9 @@ async def _request_out(
         if ApprovalStatus(request.status) is ApprovalStatus.PENDING
         else None,
         progress=progress or _status_text(request),
-        can_decide=slot is not None and user_id != request.requested_by,
+        can_decide=reason is None,
+        cannot_decide_reason=reason,
+        cannot_decide_message=CANNOT_DECIDE_MESSAGES[reason] if reason else None,
         acting_for=slot.assignment.user_name if slot and slot.delegation else None,
         can_withdraw=request.requested_by == user_id
         and ApprovalStatus(request.status)
@@ -702,7 +716,8 @@ async def _request_out(
     )
 
 
-async def _list_item(ctx: SiteContext, request: ApprovalRequest) -> RequestListItem:
+async def list_item(ctx: SiteContext, request: ApprovalRequest) -> RequestListItem:
+    """Liste satırı (onay kutusu; cari hesabın bekleyen onayları da aynı biçimi kullanır)."""
     _, _, progress = await _steps_out(ctx, request)
     remind_on, escalate_on = svc.due_dates(request)
     pending = ApprovalStatus(request.status) is ApprovalStatus.PENDING
@@ -744,7 +759,7 @@ async def list_requests(
     total = await ctx.session.scalar(select(func.count()).select_from(query.subquery())) or 0
     rows = list(await ctx.session.scalars(query.offset(paging.offset).limit(paging.page_size)))
     return Page(
-        items=[await _list_item(ctx, r) for r in rows],
+        items=[await list_item(ctx, r) for r in rows],
         page=paging.page,
         page_size=paging.page_size,
         total=total,

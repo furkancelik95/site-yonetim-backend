@@ -39,6 +39,7 @@ from site_yonetim.domain.approvals import (
     STEPS_MAX,
     ActionType,
     ApprovalStatus,
+    CannotDecide,
     Condition,
     DayBasis,
     Decision,
@@ -53,6 +54,7 @@ from site_yonetim.domain.approvals import (
     coverage_gaps,
     ranges_overlap,
     step_outcome,
+    unstaffed_step_message,
 )
 from site_yonetim.domain.members import FormFieldError
 from site_yonetim.domain.notifications import NotificationCategory
@@ -774,6 +776,29 @@ async def _role_holders(
     return await roles_svc.role_holders(session, site, roles, now)
 
 
+async def ensure_staffed(
+    session: AsyncSession,
+    site: Site,
+    snapshot: dict[str, Any],
+    requester_id: uuid.UUID,
+    now: datetime,
+) -> None:
+    """A-FN-02/03: talep açılmadan (ve yeniden gönderilmeden) önce **her** adımın, talebi açan
+    çıkarıldıktan sonra gereken onayı verebilecek onaycısı var mı? Yoksa 409
+    `no_eligible_approver` — talep açılmaz (sessizce kimsenin kutusuna düşmeyen talep olmaz).
+
+    Görev ayrılığı korunur: talebi açan yine onaycı sayılmaz. Kuraldaki eskalasyon rolü burada
+    kullanılmaz: eskalasyon Y gün sonra işleyen ek yetkidir ve hedef kendiliğinden seçilmez (K20).
+    Sıralı kuralda sonraki adımların onaycıları adım açılınca yeniden çözülür; arada rol
+    değişirse K33'teki gibi talep geri çekilebilir."""
+    for index, step in enumerate(snapshot_steps(snapshot), start=1):
+        holders = await _role_holders(session, site, step.roles, now)
+        eligible = sum(1 for h in holders if h[0] != requester_id)
+        message = unstaffed_step_message(index, step, eligible)
+        if message is not None:
+            raise ApprovalError(409, "no_eligible_approver", message)
+
+
 def _steps_to_open(request: ApprovalRequest) -> list[int]:
     count = len(request.snapshot["steps"])
     if request.snapshot["mode"] == StepMode.PARALLEL.value:
@@ -875,6 +900,8 @@ async def request_approval(
     version = await match_rule(
         session, new.action_type, amount=new.amount, source=new.source, today=today
     )
+    snapshot = snapshot_of(version)
+    await ensure_staffed(session, site, snapshot, requester.user_id, now)
     request = ApprovalRequest(
         id=uuid.uuid7(),
         number=await _next_number(session),
@@ -890,7 +917,7 @@ async def request_approval(
         requested_by=requester.user_id,
         requested_by_name=requester.name,
         rule_version_id=version.id if version else None,
-        snapshot=snapshot_of(version),
+        snapshot=snapshot,
         status=ApprovalStatus.PENDING.value,
         revision=1,
         current_step=0,
@@ -1124,6 +1151,48 @@ async def _still_eligible(
     )
 
 
+async def cannot_decide(
+    session: AsyncSession, site: Site, request: ApprovalRequest, user_id: uuid.UUID, now: datetime
+) -> CannotDecide | None:
+    """Kişi bu talepte şimdi karar verebilir mi; veremiyorsa neden (A-FN-03). `decide()` ile aynı
+    sırayla denetler: None → karar verebilir (`can_decide`)."""
+    if ApprovalStatus(request.status) is not ApprovalStatus.PENDING:
+        return CannotDecide.NOT_PENDING
+    if user_id == request.requested_by:
+        return CannotDecide.OWN_REQUEST
+    decided = await session.scalar(
+        select(ApprovalDecision.id)
+        .where(
+            ApprovalDecision.request_id == request.id,
+            ApprovalDecision.revision == request.revision,
+            ApprovalDecision.user_id == user_id,
+        )
+        .limit(1)
+    )
+    if decided is not None:
+        return CannotDecide.ALREADY_DECIDED
+    slot = await find_slot(session, request, user_id, now)
+    if slot is not None:
+        if await _still_eligible(session, site, slot, user_id, now):
+            return None
+        return CannotDecide.ROLE_CHANGED
+    if any(a.user_id == user_id for a in await open_assignments(session, request)):
+        return CannotDecide.DECIDED_BY_DELEGATE  # hak var ama kullanılmış: vekil karar verdi
+    holder = next(
+        (h for h in await roles_svc.holders(session, site, now) if h.user.id == user_id), None
+    )
+    mine = {r.name.casefold() for r in holder.roles} if holder else set()
+    open_indexes = set(_open_indexes(request))
+    for index, step in enumerate(snapshot_steps(request.snapshot)):
+        if not mine & {r.casefold() for r in step.roles}:
+            continue
+        if index in open_indexes:
+            return CannotDecide.NOT_ASSIGNED
+        if request.snapshot["steps"][index].get("outcome") is None:
+            return CannotDecide.STEP_NOT_OPEN
+    return CannotDecide.NOT_AN_APPROVER
+
+
 @contextmanager
 def _as_delegate(delegation: ApprovalDelegation | None) -> Iterator[None]:
     """Vekâleten verilen kararın denetim satırı `delegate` aktör tipiyle yazılır."""
@@ -1304,6 +1373,7 @@ async def resubmit(
         raise ApprovalError(403, "not_requester", "Yalnız talebi açan yeniden gönderebilir.")
     if ApprovalStatus(request.status) is not ApprovalStatus.REVISION_REQUESTED:
         raise ApprovalError(409, "not_in_revision", "Bu talepte revizyon istenmedi.")
+    await ensure_staffed(session, site, request.snapshot, request.requested_by, now)
     if title:
         request.title = " ".join(title.split())[:TITLE_MAX]
     if summary is not None:
