@@ -97,6 +97,16 @@ istekleri 75–77'den.
 | Açılış bakiyesi aktarımı onayı | Mutabakat (toplam tutmalı) zorunlu; onay kuralına bağlı değil (doküman "varsayılan iki kişi" der) | K21 sırası: finans işlemleri onaya bağlanırken |
 | İletişim görünürlüğü (D-22) | Yeni izin `people.contact` (yalnız Yönetici): liste/ayrıntıda maskeli, açma denetimli; YK ve diğerleri null. Muhasebe iletişim görmez | Muhasebenin borç takibi için açma hakkı ürün kararı |
 
+### Yapı ve kişiler test notları (#96, #100 C-06/C-19 — 23.12.2026) — uygulanan varsayımlar
+| Konu | Şu anki davranış | Bekleyen |
+|---|---|---|
+| Aktarımda kayıtlı malik/kiracı farklı | Değiştirilmez, satıra uyarı; devir/çıkış bölüm kartından | Aktarımla malik değişimi istenirse ürün kararı |
+| Aktarımla kayıtlı bölüme eklenen ilişkinin başlangıcı | Bölümde cari hareketi varsa bugün, yoksa yılın 1 Ocak'ı | — |
+| Hane sayısı (A-BB-01) | Etkin kiracı + oturan + bitmemiş hane üyesi (davetli dahil), tekil kişi; malik sayılmaz | A-BB-05 "dolu bölüm" tanımı kararıyla birlikte malikin sayılması |
+| Sona erdirmeyi geri alma (A-KS-02) | Bitiş silinir, hesaplar ilişki eklemedeki kuralla açılır/kapanır; aradaki tahakkuk yeniden dağıtılmaz (`charges_after_end` ile uyarı); bitişin ertesi günü kapanmış dönemdeyse yapılmaz | Aradaki tahakkukların düzeltilmesi elle (iptal + yeniden tahakkuk) |
+| Araç sahibi (A-AR-02/03) | Sahip bugün bölümün malik/kiracı/oturanı olmalı; ilişkisi biten kişinin kayıtlı araçları değişmez | İlişki bitince aracın pasife alınması |
+| Bekleyen ürün kararları | A-KS-04 (TCKN, eş/çocuk ilişkisi) ve A-BB-05 ("dolu bölüm") yapılmadı | Karar listesi #6, #5 |
+
 ### Finans motoru uygulama notları (P03b, 27.10.2026)
 
 - **D-10 kesinleşmiş tahakkukta düzeltme (FIN-05):** satır bazlı; borcun güncel defter hareketi

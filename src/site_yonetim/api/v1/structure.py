@@ -37,7 +37,7 @@ from site_yonetim.domain.validation import (
     normalize_tr_mobile,
 )
 from site_yonetim.models import Block, LedgerAccount, Person, Unit, UnitParty, UnitType, UnitUsage
-from site_yonetim.models.audit import current_actor
+from site_yonetim.models.audit import audit_reason, current_actor
 from site_yonetim.services import structure as svc
 
 router = APIRouter(prefix="/sites/{slug}", tags=["site yapısı"])
@@ -246,8 +246,11 @@ async def list_units(
     q: Annotated[str | None, Query(max_length=60, description="bölüm no / blok+no / unvan")] = None,
     block_id: uuid.UUID | None = None,
     is_active: bool | None = None,
+    usage: Annotated[
+        UnitUsage | None, Query(description="residential · commercial · storage · parking")
+    ] = None,
 ) -> Page[UnitListItem]:
-    query = svc.units_query(block_id=block_id, is_active=is_active, q=q)
+    query = svc.units_query(block_id=block_id, is_active=is_active, q=q, usage=usage)
     rows, total = await _page(ctx, query, params)
     parties = await svc.current_parties(ctx.session, [u.id for u, _, _ in rows], today)
     return Page(
@@ -739,6 +742,109 @@ async def end_party(
                 if (codes := ", ".join(a.reference_code for a in ended.reopened_accounts))
                 else ""
             )
+            + "."
+        ),
+    )
+
+
+class PartyReinstateIn(BaseModel):
+    reason: str | None = Field(
+        default=None, max_length=200, description="denetim kaydına yazılır (ör. 'yanlış daire')"
+    )
+
+
+class PartyReinstated(BaseModel):
+    party: PartyOut
+    previous_end_date: date = Field(description="kaldırılan bitiş tarihi")
+    reopened_accounts: list[AccountOut] = Field(
+        description="malik geri geldi, bölümde kiracı yok: yeniden açılan oturan (`-O`) hesabı"
+    )
+    opened_accounts: list[AccountOut] = Field(description="eksik olduğu için açılan hesaplar")
+    closed_accounts: list[AccountOut] = Field(
+        description="kiracı geri geldi: kurala göre yeniden kapanan malik oturan (`-O`) hesabı"
+    )
+    kept_open_accounts: list[PendingCloseAccountOut] = Field(
+        description="şimdilik açık kalan, günlük yapı işinin kapatacağı malik oturan hesapları"
+    )
+    charges_after_end: int = Field(
+        description="bitişten sonraki aylara yazılmış tahakkuk satırı; tutarlar değişmez"
+    )
+
+
+@router.post(
+    "/units/{unit_id}/parties/{party_id}/reinstate",
+    summary="Sona erdirilen ilişkiyi geri al (A-KS-02)",
+)
+async def reinstate_party(
+    ctx: PeopleManage,
+    unit_id: uuid.UUID,
+    party_id: uuid.UUID,
+    today: TodayDep,
+    body: PartyReinstateIn | None = None,
+) -> Written[PartyReinstated]:
+    """Bitiş tarihi kaldırılır; cari hesap etkileri bitişin tersine, mevcut kurallarla çevrilir
+    (kiracı geri gelince malikin `-O` hesabı kapanır, malik geri gelince gerekiyorsa açılır).
+    Değişiklik gerekçesiyle denetim kaydına yazılır. Kapanmış döneme düşüyorsa 422
+    `period_locked`; aynı kişinin sonraki aynı rol kaydı ya da %100'ü aşan malik hissesi 409."""
+    row = (
+        await ctx.session.execute(
+            select(UnitParty, Person)
+            .join(Person, Person.id == UnitParty.person_id)
+            .where(UnitParty.id == party_id, UnitParty.unit_id == unit_id)
+        )
+    ).first()
+    if row is None:
+        raise NotFoundError
+    party, person = row
+    reason = "Sona erdirme geri alındı" + (
+        f": {' '.join(body.reason.split())}" if body and body.reason and body.reason.strip() else ""
+    )
+    try:
+        with audit_reason(reason):
+            done = await svc.reinstate_party(ctx.session, party, today=today)
+    except StructureRuleError as exc:
+        raise _rule_error(exc) from None
+    contact = can_contact(ctx)
+    out = PartyReinstated(
+        party=PartyOut(
+            id=party.id,
+            role=party.role,
+            share_percent=f"{party.share_percent:.2f}",
+            start_date=party.start_date,
+            end_date=party.end_date,
+            is_current=party.start_date <= today,
+            person=PersonOut.of(person, contact=contact),
+        ),
+        previous_end_date=done.previous_end,
+        reopened_accounts=[AccountOut.of(a) for a in done.reopened_accounts],
+        opened_accounts=[AccountOut.of(a) for a in done.opened_accounts],
+        closed_accounts=[AccountOut.of(a) for a in done.closed_accounts],
+        kept_open_accounts=[PendingCloseAccountOut.of_pending(a) for a in done.kept_open_accounts],
+        charges_after_end=done.charges_after_end,
+    )
+    await ctx.session.commit()
+    notes = []
+    if codes := ", ".join(a.reference_code for a in done.reopened_accounts + done.opened_accounts):
+        notes.append(f"hesap açıldı ({codes})")
+    if codes := ", ".join(a.reference_code for a in done.closed_accounts):
+        notes.append(f"malikin oturan hesabı yeniden kapatıldı ({codes})")
+    for item in done.kept_open_accounts:
+        notes.append(
+            f"malikin oturan hesabı {item.account.reference_code} "
+            f"{item.close_from:%d.%m.%Y} sonrası"
+            + (" bakiyesi sıfırlanınca" if item.has_balance else "")
+            + " kapanacak"
+        )
+    if done.charges_after_end:
+        notes.append(
+            f"bitişten sonraki aylara yazılmış {done.charges_after_end} tahakkuk satırı değişmedi; "
+            "gerekiyorsa tahakkuk düzeltmesiyle düzeltin"
+        )
+    return Written(
+        data=out,
+        message=(
+            f"{person.full_name} için sona erdirme geri alındı; ilişki yeniden etkin"
+            + "".join(f"; {n}" for n in notes)
             + "."
         ),
     )

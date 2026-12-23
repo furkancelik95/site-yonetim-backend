@@ -152,6 +152,9 @@ class UnitRow:
     usage: UnitUsage
     owner: PersonData
     tenant: PersonData | None
+    # Kullanım hücresi doluydu: boşsa varsayılan konut alınır, ama "var olanı güncelle"de
+    # kayıtlı bölümün kullanımı boş hücreyle değişmez.
+    usage_given: bool = True
 
     @property
     def display_name(self) -> str:
@@ -349,6 +352,7 @@ class _RowReader:
             usage=usage,
             owner=owner,
             tenant=tenant,
+            usage_given=bool(self.text(Column.USAGE)),
         )
 
     def floor(self) -> int | None:

@@ -9,6 +9,8 @@
   (bitiş günü dahil sayılır), yeni malikler devir günü başlar; hisse toplamı tam %100.
   Devir öncesi borç eski malikte kalır (K10); yeni malike yeni cari açılır.
   Onay kuralı tanımlıysa işlem onaya gider (`ownership_transfer`, 202).
+- **Kişi ayrıntısı** (#96 A-KS-05): bölümleri (geçmiş dahil), pasif olmayan araçları ve cari
+  hesapları; iletişim alanlarının maskelenmesi uçtadır.
 """
 
 import uuid
@@ -31,6 +33,7 @@ from site_yonetim.domain.structure import (
     check_effective_date,
     check_full_owner_shares,
 )
+from site_yonetim.domain.vehicles import VehicleStatus
 from site_yonetim.models import (
     ApprovalRequest,
     Block,
@@ -39,6 +42,7 @@ from site_yonetim.models import (
     Person,
     Unit,
     UnitParty,
+    Vehicle,
 )
 from site_yonetim.services import structure
 from site_yonetim.services.approvals import ExecutionError, register_executor
@@ -97,6 +101,71 @@ async def duplicates(session: AsyncSession) -> list[DuplicateGroup]:
                 people[value].append(person)
         groups.extend(DuplicateGroup(k, kind, people[k]) for k in keys if k and len(people[k]) > 1)
     return groups[:DUPLICATE_GROUP_MAX]
+
+
+# --- Kişi ayrıntısı (A-KS-05) ------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class PersonDetail:
+    """Kişinin bölümleri (geçmiş dahil), araçları (pasif hariç) ve cari hesapları.
+
+    Listeler kişi başına küçüktür (birkaç bölüm); sabit sayıda sorgu, N+1 yok."""
+
+    person: Person
+    parties: list[tuple[UnitParty, str]]  # (ilişki, `A-12`) — yeniden eskiye
+    vehicles: list[tuple[Vehicle, str]]  # (araç, `A-12`)
+    accounts: list[tuple[LedgerAccount, str]]
+
+
+def _unit_names() -> Select[uuid.UUID, str, str]:
+    return select(Unit.id, Unit.number, Block.name).join(
+        Block, and_(Block.id == Unit.block_id, Block.site_id == Unit.site_id)
+    )
+
+
+async def person_detail(session: AsyncSession, person_id: uuid.UUID) -> PersonDetail | None:
+    person = await session.scalar(active_people().where(Person.id == person_id))
+    if person is None:
+        return None
+    parties = list(
+        await session.scalars(
+            select(UnitParty)
+            .where(UnitParty.person_id == person.id)
+            .order_by(UnitParty.start_date.desc(), UnitParty.role)
+        )
+    )
+    vehicles = list(
+        await session.scalars(
+            select(Vehicle)
+            .where(
+                Vehicle.owner_person_id == person.id,
+                Vehicle.status != VehicleStatus.INACTIVE.value,
+            )
+            .order_by(Vehicle.created_at.desc())
+        )
+    )
+    accounts = list(
+        await session.scalars(
+            select(LedgerAccount)
+            .where(LedgerAccount.person_id == person.id)
+            .order_by(LedgerAccount.reference_code)
+        )
+    )
+    unit_ids = {p.unit_id for p in parties} | {v.unit_id for v in vehicles}
+    unit_ids |= {a.unit_id for a in accounts}
+    names = {
+        unit_id: (f"{block}-{number}" if block else number)
+        for unit_id, number, block in await session.execute(
+            _unit_names().where(Unit.id.in_(unit_ids))
+        )
+    }
+    return PersonDetail(
+        person,
+        [(p, names.get(p.unit_id, "")) for p in parties],
+        [(v, names.get(v.unit_id, "")) for v in vehicles],
+        [(a, names.get(a.unit_id, "")) for a in accounts],
+    )
 
 
 # --- Birleştirme -------------------------------------------------------------------------

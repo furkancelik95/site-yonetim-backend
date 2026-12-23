@@ -104,6 +104,41 @@ Tek transaction:
   kiracı yoksa malike oturan hesabı `-O`. Kod çakışmasında sonuna sayı.
 - Sonuç: yeni bölüm, yeni kişi, yeni hesap, yeni blok sayıları ve atlanan bölümler.
 
+### 4.1 "Var olanı güncelle" seçeneği (#100 C-06, 23.12.2026)
+
+Yüklerken `update_existing=true` seçilirse kayıtlı bölüm atlanmaz; **yalnız dolu hücreler**
+uygulanır (boş hücre kayıtlı değeri silmez). Varsayılan seçim eski davranıştır (atla). Seçim
+önizlemede verilir, dosyanın yanında (`{import_id}.options.json`) saklanır ve onay aynı seçimle
+yazar.
+
+- Satır sonucu (`rows[].action`): `create` (yeni) · `update` (değişen alanlar `changes[]`) ·
+  `unchanged` (değişen yok) · `skip` (seçenek kapalı).
+- Kat, kullanım, daire tipi doğrudan; m², arsa payı ve tip **öznitelik geçmişine bugünden
+  geçerli** satırla yazılır (elle düzenlemeyle aynı; içinde bulunulan ay kapalıysa bu alanlar
+  uygulanmaz, satıra uyarı).
+- **Malik kaybolmaz:** kayıtlı malik/kiracı dosyadakiyle aynı adı taşıyorsa (Türkçe harf
+  duyarsız) yalnız boş/farklı telefon ve e-postası güncellenir; bölümde o rolde kimse yoksa
+  eklenir (cari hesaplar §4 kuralıyla); **başka biri kayıtlıysa değiştirilmez**, satıra uyarı
+  ("Malik değişimi bölüm kartından yapılır"). Malik devri ve kiracı çıkışı aktarımla yapılmaz.
+- Cari hareketi olan kayıtlı bölüme eklenen ilişkinin başlangıcı **bugündür** (geçmiş tahakkuk
+  yeniden dağıtılmaz); hareketsiz bölümde yeni bölümlerdeki gibi 1 Ocak.
+- **Arsa payı paydası:** dosyada birden çok payda varsa ya da dosyadaki payda sitede en çok
+  kullanılandan farklıysa önizlemede uyarı. `land_share` özeti: dosyadaki pay toplamı, paydalar,
+  aktarım sonrası en çok kullanılan paydadaki site toplamı ve `mismatch`.
+- **Geri alma (7 gün):** oluşturulanlar silinir; güncellenen bölümün eski değerleri geri yazılır
+  (öznitelik değişikliği için **ters** geçmiş satırı — geçmiş silinmez), eklenen ilişki ve hesaplar
+  kaldırılır, aktarımda kapanan hesap yeniden açılır, kişinin eski telefon/e-postası döner.
+  Aktarımdan sonra bölüm/kişi yeniden düzenlendiyse ya da açılan hesaba hareket yazıldıysa
+  geri alma 409 `rollback_blocked` (neden yazılır).
+
+### 4.2 Tablo modu (#100 C-19)
+
+`POST …/units/table/preview` ve `POST …/units/table`: ekrandaki tablo satırları JSON olarak
+gelir (en fazla **500 satır**, hücre ≤ 100 karakter), aynı doğrulayıcı (§3) ve aynı yazma
+servisi (§4, §4.1) kullanılır; varsayılan `update_existing = true`. Satır numarası tablodaki sıra
+(1'den). Kaydet hatalı satırları atlar, kalanları tek transaction'da yazar ve aktarım geçmişine
+"Tablo modu" adıyla düşer (7 gün geri alınabilir).
+
 *(Öneri — referansta yok)* Plan tavanı: aktarım sonrası bölüm sayısı planın `max_units`'ini
 aşacaksa önizlemede **uyarı** göster (engelleme değil). Platform panelinde "tavan aşıldı" zaten görünür.
 
