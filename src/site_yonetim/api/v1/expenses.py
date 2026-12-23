@@ -255,16 +255,19 @@ async def export_expenses(
         ]
     )
     name = _export_name(filters)
-    logged = {
-        "year": filters.year,
+    extra = {
         "month": filters.month,
         "date_from": filters.date_from.isoformat() if filters.date_from else None,
         "date_to": filters.date_to.isoformat() if filters.date_to else None,
-        "category_id": filters.category_id,
         "vendor_id": filters.vendor_id,
         "contract_id": filters.contract_id,
+    }
+    logged = {
+        "year": filters.year,
+        "category_id": filters.category_id,
         "paid": paid,
         "rows": len(rows),
+        **{k: v for k, v in extra.items() if v is not None},  # yalnız kullanılan süzgeçler
     }
     record(session, AuditAction.EXPORT, "expenses", None, logged)  # M-24: dışa aktarma
     await session.commit()
