@@ -43,6 +43,7 @@ from site_yonetim.domain.access import (
 )
 from site_yonetim.domain.mfa import step_up_needed
 from site_yonetim.domain.modules import ModuleKey
+from site_yonetim.domain.platform_team import PlatformPermission, PlatformRoleDef, role_of
 from site_yonetim.domain.support import VIEW_AS_ROLE_KEY, VIEW_AS_ROLE_NAME
 from site_yonetim.models import Person, Site, User
 from site_yonetim.models.audit import (
@@ -503,14 +504,61 @@ def require_permission(
 
 
 async def platform_admin(current: CurrentUserDep) -> CurrentUser:
-    """Platform uçları yalnız platform yöneticisine; başkası **404** alır (panelin varlığı
-    sızmasın — docs/05 §5, docs/07 §8.6)."""
+    """Platform uçları yalnız platform ekibine (`is_platform_admin`); başkası **404** alır
+    (panelin varlığı sızmasın — docs/05 §5, docs/07 §8.6). Ekip içinde iş, rolün izniyle
+    sınırlanır (`require_platform`)."""
     if not current.user.is_platform_admin:
         raise NotFoundError
     return current
 
 
-PlatformAdminDep = Annotated[CurrentUser, Depends(platform_admin)]
+PlatformMemberDep = Annotated[CurrentUser, Depends(platform_admin)]
+
+
+@dataclass(frozen=True, slots=True)
+class PlatformActor:
+    """Platform ekibi üyesi ve rolü (B-MF-02). İzin kontrolü rol adına değil izne bakar."""
+
+    current: CurrentUser
+    role: PlatformRoleDef
+
+    @property
+    def user(self) -> User:
+        return self.current.user
+
+    def can(self, permission: PlatformPermission) -> bool:
+        return self.role.can(permission)
+
+
+def platform_actor(current: CurrentUser) -> PlatformActor:
+    role = role_of(current.user.is_platform_admin, current.user.platform_role)
+    if role is None:  # pragma: no cover - `platform_admin` zaten 404 verir
+        raise NotFoundError
+    return PlatformActor(current, role)
+
+
+def require_platform(
+    permission: PlatformPermission,
+) -> Callable[[CurrentUser], Awaitable[PlatformActor]]:
+    """Platform ekibi üyesi ama rolünde bu izin yok → **403** (panelin varlığını zaten bilir)."""
+
+    async def dependency(current: PlatformMemberDep) -> PlatformActor:
+        actor = platform_actor(current)
+        if not actor.can(permission):
+            raise ForbiddenError("Bu işlem platform rolünüzün alanı dışında.")
+        return actor
+
+    return dependency
+
+
+async def _platform_full(
+    actor: Annotated[PlatformActor, Depends(require_platform(PlatformPermission.ADMIN))],
+) -> CurrentUser:
+    return actor.current
+
+
+# Ayrı izne bağlanmamış platform işleri: yalnız `platform.admin` izni (platform yöneticisi).
+PlatformAdminDep = Annotated[CurrentUser, Depends(_platform_full)]
 
 
 # --- Step-up (Yazılım Dokümanı §4.7) ----------------------------------------------------

@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -30,6 +30,7 @@ from site_yonetim.domain.support import (
     SupportSessionStatus,
     SupportTier,
     TicketCategory,
+    TicketKind,
     TicketPriority,
     TicketRuleError,
     TicketStatus,
@@ -57,6 +58,7 @@ from site_yonetim.models import (
     ViewAsSession,
 )
 from site_yonetim.models.audit import Actor, ActorType, set_actor
+from site_yonetim.services import platform_team as team_svc
 from site_yonetim.services.notifications import Message, notify
 from site_yonetim.services.roles import permission_holders
 
@@ -123,6 +125,7 @@ async def open_ticket(
     body: str,
     category: TicketCategory,
     priority: TicketPriority,
+    kind: TicketKind = TicketKind.PROCESS,
     path: str,
     app_version: str,
     user_agent: str,
@@ -131,9 +134,13 @@ async def open_ticket(
 ) -> SupportTicket:
     tier = await support_tier(session, site)
     due = sla_due(tier, priority, now)
+    assignee = await team_svc.auto_assignee(session, kind)
     ticket = SupportTicket(
         number=await _next_number(session),
         category=category.value,
+        kind=kind.value,
+        assigned_to_id=assignee.id if assignee else None,
+        assigned_to_name=assignee.full_name if assignee else None,
         priority=priority.value,
         status=TicketStatus.OPEN.value,
         title=title,
@@ -186,10 +193,13 @@ class SlaSummary:
     critical: int
 
 
-async def sla_summary(session: AsyncSession, now: datetime) -> SlaSummary:
+async def sla_summary(
+    session: AsyncSession, now: datetime, where: Sequence[ColumnElement[bool]] = ()
+) -> SlaSummary:
     """Açık biletlerin SLA özeti — veritabanında sayılır, sayfadan ve durum süzgecinden
     bağımsızdır. Tanım `domain/support.ticket_sla` ile aynıdır. Kapsam çağıranın: site
-    oturumunda o site, `all_sites_scope()` içinde tüm tesisler."""
+    oturumunda o site, `all_sites_scope()` içinde tüm tesisler; `where` platform ekibi üyesinin
+    görebildiği biletlerle sınırlar (B-MF-03)."""
     t = SupportTicket
     is_open = t.status.not_in([s.value for s in DONE_STATUSES])
     first = func.coalesce(t.first_response_at, now) > t.first_due
@@ -202,7 +212,7 @@ async def sla_summary(session: AsyncSession, now: datetime) -> SlaSummary:
                 func.count().filter(or_(first, resolve)),
                 func.count().filter(overdue),
                 func.count().filter(t.priority == TicketPriority.CRITICAL.value),
-            ).where(is_open)
+            ).where(is_open, *where)
         )
     ).one()
     return SlaSummary(int(row[0]), int(row[1]), int(row[2]), int(row[3]))
@@ -278,6 +288,9 @@ async def support_reply(
         )
     )
     ticket.status = new_status.value
+    if ticket.assigned_to_id is None:  # atanmamış bileti ilk yanıtlayan üstlenir
+        ticket.assigned_to_id = user_id
+        ticket.assigned_to_name = user_name
     if ticket.first_response_at is None:
         ticket.first_response_at = now
     if new_status is TicketStatus.RESOLVED:
