@@ -1,0 +1,125 @@
+name: Dağıtım (demo sunucusu)
+
+# main'de CI yeşil olunca backend'in o commit'i + frontend main demo sunucusuna çıkar.
+# Elle de çalıştırılabilir (ör. yalnız frontend değiştiğinde): Actions → Dağıtım → Run workflow.
+#
+# Sunucu tarafı deploy/kurulum.sh: kodu temiz açar, sırları ve veritabanını korur, göçleri
+# uygular, sağlık ucunu bekler; açılmazsa hata döner ve iş kırmızı olur. Ayrıntı: deploy/README.md.
+#
+# Gerekenler (Settings → Environments → demo; ortam yalnız main dalına açık):
+#   secrets.DEPLOY_SSH_KEY      yalnız bu iş için üretilmiş SSH özel anahtarı
+#   secrets.DEPLOY_KNOWN_HOSTS  sunucunun host anahtarı (ssh-keyscan -p <port> <host>), sabitlenir
+#   vars.DEPLOY_HOST            ör. 37.230.105.210
+#   vars.DEPLOY_PORT            ör. 23422
+#   vars.DEPLOY_USER            ör. root
+#   vars.DEPLOY_DOMAIN          ör. site-yonetim.37-230-105-210.sslip.io
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      backend_ref:
+        description: Backend dalı / commit'i
+        default: main
+        required: true
+      frontend_ref:
+        description: Frontend dalı / commit'i
+        default: main
+        required: true
+
+permissions:
+  contents: read
+
+# Aynı anda tek dağıtım; sıradaki bekler, yarıda kesilmez.
+concurrency:
+  group: deploy-demo
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy
+    # Otomatik yol yalnız main'e yapılan push'un (PR birleşmesi) başarılı CI'ından sonra.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: demo
+      url: https://${{ vars.DEPLOY_DOMAIN }}
+    env:
+      BACKEND_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.backend_ref || github.event.workflow_run.head_sha }}
+      FRONTEND_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.frontend_ref || 'main' }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_DOMAIN: ${{ vars.DEPLOY_DOMAIN }}
+    steps:
+      - name: Ayarlar tanımlı mı
+        run: |
+          for v in DEPLOY_HOST DEPLOY_PORT DEPLOY_USER DEPLOY_DOMAIN; do
+            if [ -z "${!v}" ]; then echo "::error::$v tanımlı değil (Environments → demo → Variables)"; exit 1; fi
+          done
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BACKEND_REF }}
+          path: backend
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: furkancelik95/site-yonetim-frontend
+          ref: ${{ env.FRONTEND_REF }}
+          path: frontend
+          persist-credentials: false
+
+      - name: Kod paketleri (yalnız repodaki dosyalar)
+        run: |
+          git -C backend archive --format=tar.gz -o "$RUNNER_TEMP/site-yonetim-backend.tar.gz" HEAD
+          git -C frontend archive --format=tar.gz -o "$RUNNER_TEMP/site-yonetim-frontend.tar.gz" HEAD
+          {
+            echo "### Dağıtılan sürüm"
+            echo "- backend: \`$(git -C backend rev-parse --short HEAD)\` $(git -C backend log -1 --format=%s)"
+            echo "- frontend: \`$(git -C frontend rev-parse --short HEAD)\` $(git -C frontend log -1 --format=%s)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: SSH anahtarı ve sabitlenmiş host anahtarı
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_KNOWN_HOSTS" ]; then
+            echo "::error::DEPLOY_SSH_KEY / DEPLOY_KNOWN_HOSTS tanımlı değil (Environments → demo → Secrets)"; exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Sunucuya yükle ve kur
+        run: |
+          ssh_opts=(-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          scp "${ssh_opts[@]}" -P "$DEPLOY_PORT" \
+            "$RUNNER_TEMP/site-yonetim-backend.tar.gz" "$RUNNER_TEMP/site-yonetim-frontend.tar.gz" \
+            "$DEPLOY_USER@$DEPLOY_HOST:/root/"
+          ssh "${ssh_opts[@]}" -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "tar -xzOf /root/site-yonetim-backend.tar.gz deploy/kurulum.sh | bash -s '$DEPLOY_DOMAIN'"
+
+      - name: Dışarıdan sağlık kontrolü
+        run: |
+          for _ in $(seq 1 20); do
+            if curl -fsS "https://$DEPLOY_DOMAIN/api/v1/health/ready"; then exit 0; fi
+            sleep 3
+          done
+          echo "::error::https://$DEPLOY_DOMAIN yanıt vermiyor"; exit 1
+
+      - name: Anahtarı sil
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
