@@ -1,5 +1,8 @@
 """Araçlar — servis isteği 22 (YAP-05): personel listesi/ekleme/onay, ayarlar, sakin "Araçlarım".
 
+Personel düzenlemesinde plaka ve sahip değişebilir (A-AR-01); sahip, eklerken de düzenlerken de
+bölümün malik/kiracı/oturanı olmalı (A-AR-02) — kiracılı dairenin maliki de olabilir (A-AR-03).
+
 Plaka kişisel veridir (KVKK `location_plate`): liste `units.read` izniyle görülür; güvenlik
 kapı ekranı yalnız `units/lookup` eşleşme sonucunu görür (bölüm + oturan adı).
 """
@@ -222,6 +225,13 @@ def _new(body: VehicleIn) -> svc.NewVehicle:
 
 
 class VehiclePatch(BaseModel):
+    plate: str | None = Field(default=None, max_length=20, description="A-AR-01: plaka düzeltme")
+    owner_person_id: uuid.UUID | None = Field(
+        default=None,
+        description="bölümün malik/kiracı/oturanı (A-AR-02); null: sistem kiracı/oturan/malik "
+        "sırasıyla atar",
+    )
+    force: bool = Field(default=False, description="yeni plaka başka bölümde etkinse yine de")
     brand_model: str | None = Field(default=None, max_length=60)
     color: str | None = Field(default=None, max_length=30)
     valid_until: dt.date | None = None
@@ -230,7 +240,7 @@ class VehiclePatch(BaseModel):
 
 @router.patch("/vehicles/{vehicle_id}", summary="Araç düzenle / onayla / pasif yap")
 async def update_vehicle(
-    ctx: UnitsManage, vehicle_id: uuid.UUID, body: VehiclePatch
+    ctx: UnitsManage, vehicle_id: uuid.UUID, body: VehiclePatch, today: TodayDep
 ) -> Written[VehicleOut]:
     row = await svc.get_row(ctx.session, vehicle_id)
     if row is None:
@@ -242,6 +252,23 @@ async def update_vehicle(
             HTTPStatus.UNPROCESSABLE_ENTITY, "validation_error", FORM_ERROR,
             {"status": "Durum seçin."},
         )  # fmt: skip
+    if "plate" in data and not (data["plate"] or "").strip():
+        raise ApiError(
+            HTTPStatus.UNPROCESSABLE_ENTITY, "validation_error", FORM_ERROR,
+            {"plate": "Plakayı girin."},
+        )  # fmt: skip
+    try:
+        await svc.change(
+            ctx.session,
+            vehicle,
+            today=today,
+            force=body.force,
+            plate=data.get("plate"),
+            owner_person_id=data.get("owner_person_id"),
+            reset_owner="owner_person_id" in data and data["owner_person_id"] is None,
+        )
+    except svc.VehicleRuleError as exc:
+        raise _error(exc) from None
     new_status = data.get("status")
     if (
         new_status is VehicleStatus.ACTIVE
@@ -284,7 +311,9 @@ async def update_vehicle(
         raise ApiError(
             HTTPStatus.CONFLICT, "already_registered", "Bu plaka bu bölümde zaten kayıtlı."
         ) from exc
+    fresh = await svc.get_row(ctx.session, vehicle.id)  # sahip adı değişmiş olabilir
     await ctx.session.commit()
+    row = fresh or row
     plate = display_plate(vehicle.plate)
     if new_status is VehicleStatus.INACTIVE:
         message = f"{plate} pasif yapıldı; kapı ekranında görünmez."

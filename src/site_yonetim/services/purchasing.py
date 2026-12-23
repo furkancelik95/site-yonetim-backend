@@ -153,9 +153,15 @@ async def save_settings(session: AsyncSession, settings: Settings) -> Settings:
 # --- Tedarikçi (servis isteği 62) ------------------------------------------------------------
 
 
-def vendors_query(q: str | None, status: VendorStatus | None) -> Select[Vendor]:
+def vendors_query(
+    q: str | None, status: VendorStatus | None, categories: Sequence[str] | None = None
+) -> Select[Vendor]:
+    """Ad/vergi no araması Türkçe harf duyarsız (`yu` → Yunus…, Yuvam…; B-GD-03): adı aranan
+    metinle başlayanlar önce, sonra bir kelimesi onunla başlayanlar, sonra içerenler.
+    `categories` verilirse (bkz. `matching_categories`) yalnız o kategoriler."""
     query = select(Vendor)
     term = ascii_fold(" ".join((q or "").split()))
+    order: list[Any] = []
     if term:
         escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         query = query.where(
@@ -164,9 +170,59 @@ def vendors_query(q: str | None, status: VendorStatus | None) -> Select[Vendor]:
                 Vendor.tax_number.like(f"%{escaped}%", escape="\\"),
             )
         )
+        order.append(
+            case(
+                (Vendor.name_key.like(f"{escaped}%", escape="\\"), 0),
+                (Vendor.name_key.like(f"% {escaped}%", escape="\\"), 1),
+                else_=2,
+            )
+        )
     if status is not None:
         query = query.where(Vendor.status == status.value)
-    return query.order_by(Vendor.name_key, Vendor.id)
+    if categories is not None:
+        query = query.where(Vendor.category.in_(categories))
+    return query.order_by(*order, Vendor.name_key, Vendor.id)
+
+
+@dataclass(frozen=True, slots=True)
+class VendorCategory:
+    name: str
+    count: int
+
+
+async def vendor_categories(session: AsyncSession) -> list[VendorCategory]:
+    """Tedarikçi kategorileri (serbest metin) — harf duyarsız birleştirilir, en sık yazım ad olur.
+    Sayım veritabanında; farklı yazım sayısı kadar satır döner."""
+    rows = await session.execute(
+        select(Vendor.category, func.count())
+        .where(Vendor.category.is_not(None), Vendor.category != "")
+        .group_by(Vendor.category)
+    )
+    # Eşit sayıda yazımlar arasında seçim veritabanının sıralama ayarına (collation) bırakılmaz:
+    # C'de "Asansör" önce, en_US.utf8'de "asansör" önce gelir. Satır sayısı yalnız farklı yazım
+    # kadar; sıra Python'un kod noktası karşılaştırmasıyla sabit (büyük harfli yazım önce).
+    ordered = sorted(
+        ((name, int(count)) for name, count in rows if name is not None),
+        key=lambda row: (-row[1], row[0]),
+    )
+    merged: dict[str, tuple[str, int]] = {}
+    for name, count in ordered:
+        key = ascii_fold(" ".join(name.split()))
+        first, total = merged.get(key, (name, 0))
+        merged[key] = (first, total + count)
+    return sorted(
+        (VendorCategory(name, count) for name, count in merged.values()),
+        key=lambda c: ascii_fold(c.name),
+    )
+
+
+async def matching_categories(session: AsyncSession, category: str) -> list[str]:
+    """Süzgeçteki kategoriye harf duyarsız eşleşen kayıtlı yazımlar (`asansör` = `ASANSÖR`)."""
+    key = ascii_fold(" ".join(category.split()))
+    names = await session.scalars(
+        select(Vendor.category).where(Vendor.category.is_not(None)).distinct()
+    )
+    return [n for n in names if n is not None and ascii_fold(" ".join(n.split())) == key]
 
 
 async def get_vendor(

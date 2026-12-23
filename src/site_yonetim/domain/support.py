@@ -31,6 +31,21 @@ class TicketCategory(StrEnum):
     OTHER = "other"
 
 
+class TicketKind(StrEnum):
+    """Biletin türü — hangi ekibin alanı (A-DS-01). Kategori (konu) ayrıdır."""
+
+    SOFTWARE = "software"  # yazılım hatası ya da geliştirme talebi → yazılım ekibi
+    PROCESS = "process"  # süreç desteği: kullanım, iş akışı, mevzuat soruları → destek ekibi
+    OTHER = "other"
+
+
+TICKET_KIND_LABELS: dict[TicketKind, str] = {
+    TicketKind.SOFTWARE: "Yazılım geliştirme (hata / yeni özellik)",
+    TicketKind.PROCESS: "Süreç desteği (kullanım, iş akışı)",
+    TicketKind.OTHER: "Diğer",
+}
+
+
 class TicketPriority(StrEnum):
     CRITICAL = "critical"
     HIGH = "high"
@@ -56,6 +71,13 @@ class SupportTier(StrEnum):
     BUSINESS_HOURS = "business_hours"  # Başlangıç: mesai içi
     CRITICAL_24_7 = "critical_24_7"  # Profesyonel: kritik konular 7/24
     FULL_24_7 = "full_24_7"  # Kurumsal: tam 7/24
+
+
+SUPPORT_TIER_LABELS: dict[SupportTier, str] = {
+    SupportTier.BUSINESS_HOURS: "Mesai içi destek",
+    SupportTier.CRITICAL_24_7: "Kritik konularda 7/24 destek",
+    SupportTier.FULL_24_7: "Tam 7/24 destek",
+}
 
 
 class SupportSessionStatus(StrEnum):

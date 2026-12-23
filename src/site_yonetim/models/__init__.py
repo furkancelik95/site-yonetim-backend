@@ -194,7 +194,7 @@ from site_yonetim.models.people import (
     UnitParty,
     Vehicle,
 )
-from site_yonetim.models.platform import Organization, Plan, PropertyKind, Site
+from site_yonetim.models.platform import CustomerMeeting, Organization, Plan, PropertyKind, Site
 from site_yonetim.models.privacy import (
     ExplicitConsent,
     PrivacyConsent,
@@ -264,6 +264,7 @@ from site_yonetim.models.structure import (
 from site_yonetim.models.support import (
     KnowledgeArticle,
     KnowledgeFeedback,
+    SupportAssignment,
     SupportSession,
     SupportTicket,
     SupportTicketMessage,
@@ -340,6 +341,7 @@ __all__ = [
     "ContractScorecard",
     "CustomField",
     "CustomFieldValue",
+    "CustomerMeeting",
     "DecisionBookEntry",
     "DemandLetter",
     "DepositedKey",
@@ -481,6 +483,7 @@ __all__ = [
     "StockMove",
     "StoredFile",
     "StructureSettings",
+    "SupportAssignment",
     "SupportSession",
     "SupportTicket",
     "SupportTicketMessage",

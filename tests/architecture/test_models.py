@@ -30,6 +30,7 @@ GLOBAL_TABLES = {
     "user_invitations",  # hesap daveti: hesap globaldir (site adı yalnız gösterim)
     "knowledge_articles",  # bilgi bankası: platform içeriği, tüm tesisler için ortak (PYN-06)
     "knowledge_feedback",  # makale "faydalı mı?" oyu: kullanıcıya ait, siteden bağımsız
+    "customer_meetings",  # müşteri (yönetim şirketi) görüşmesi: platform kaydı (B-PY-03)
 }
 
 TABLES: list[Table] = list(Base.metadata.sorted_tables)

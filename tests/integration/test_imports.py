@@ -217,6 +217,10 @@ async def test_preview_writes_nothing_then_confirm_writes_all(
             "created_blocks": 2,
             "created_unit_types": 1,  # "2+1" site açılışında var; yalnız "Dükkan" yeni
             "skipped": [],
+            "updated_units": 0,
+            "updated": [],
+            "unchanged": [],
+            "conflicts": [],
         },
         "message": "3 bölüm ve 4 kişi aktarıldı.",
     }

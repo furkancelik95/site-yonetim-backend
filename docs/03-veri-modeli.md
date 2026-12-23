@@ -9,7 +9,7 @@ Tablo ve sütun adları `snake_case`, İngilizce. Kullanıcıya görünen etiket
 | Birincil anahtar | `id UUID` — **zaman sıralı UUIDv7** önerilir (indeks yerelliği için). Python 3.14+ `uuid.uuid7()`, öncesi `uuid_utils` paketi |
 | Zaman damgası | Her tabloda `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `updated_at TIMESTAMPTZ NULL` |
 | Kiracı sütunu | **Kiracı tablolarında** `site_id UUID NOT NULL` + indeks. Aşağıda `[K]` ile işaretli |
-| Global tablolar | `[G]` ile işaretli — `site_id` yok: `plans`, `organizations`, `sites`, `users`, `organization_memberships`, `index_values` (endeks, SAT-06) |
+| Global tablolar | `[G]` ile işaretli — `site_id` yok: `plans`, `organizations`, `sites`, `users`, `organization_memberships`, `index_values` (endeks, SAT-06), `customer_meetings` (müşteri görüşmesi, B-PY-03) |
 | Para | `NUMERIC(18,2)`. Python'da `Decimal`. **Asla `float`/`REAL`/`DOUBLE`** |
 | Alan (m²) | `NUMERIC(10,2)` |
 | Ağırlık / oran | `NUMERIC(12,4)` (daire tipi ağırlığı, özel ağırlık, tüketim) |
@@ -51,6 +51,16 @@ Tablo ve sütun adları `snake_case`, İngilizce. Kullanıcıya görünen etiket
 | plan_id | UUID NULL → plans | |
 | fiscal_year_start_month | INT | varsayılan 1 |
 | iban, bank_name | TEXT NULL | |
+| contract_start_date, contract_end_date | DATE NULL | sözleşme (B-PY-06, göç 0051); bitiş ≥ başlangıç (CHECK `ck_sites_contract_dates`), `ix_sites_contract_end_date` |
+
+### `customer_meetings` [G] — müşteriyle görüşme (B-PY-03, göç 0051)
+| Sütun | Tip | Not |
+|---|---|---|
+| organization_id | UUID → organizations | `(organization_id, met_on)` indeksli |
+| met_on | DATE | bugünden sonra olamaz (uygulama) |
+| note | TEXT | 3–2000 (CHECK) |
+| next_meeting_on | DATE NULL | > `met_on` (CHECK); takvim müşterinin en son görüşmesindeki tarihi kullanır |
+| created_by_id, created_by_name | UUID NULL → users, TEXT | düzenleme/silme yok |
 
 ### `site_modules` [K]
 | Sütun | Tip | Not |
@@ -71,7 +81,8 @@ Tablo ve sütun adları `snake_case`, İngilizce. Kullanıcıya görünen etiket
 | full_name | TEXT | |
 | kind | TEXT | `staff` · `resident` |
 | is_active | BOOL | pasif kullanıcı giriş yapamaz ve hiçbir siteye erişemez |
-| is_platform_admin | BOOL | platform paneli erişimi — `05-yetki.md` §5 |
+| is_platform_admin | BOOL | platform ekibi üyesi (panel erişimi) — `05-yetki.md` §5 |
+| platform_role | TEXT NULL | `admin` · `support` · `developer` · `accounting` · `sales` (CHECK `ck_users_platform_role`, göç 0051); boş = yönetici (geriye uyum) — `05` §5a |
 | last_login_at | TIMESTAMPTZ NULL | |
 | failed_login_count, locked_until | INT, TIMESTAMPTZ NULL | 5 hatalı denemede 15 dk kilit |
 
@@ -329,12 +340,19 @@ Hesaplanan: `name` = `"MM/YYYY"`, `first_day`, `last_day`.
 |---|---|---|
 | fiscal_year | INT | |
 | name | TEXT | |
-| status | TEXT | `draft` · `notified` (tebliğ edildi) · `finalized` (kesinleşti) · `superseded` |
+| status | TEXT | `draft` · `notified` (tebliğ edildi) · `finalized` (kesinleşti) · `superseded` · `rejected` (B-IP-04) |
 | notified_on | DATE NULL | |
 | objection_deadline | DATE NULL | tebliğ + 7 gün |
 | finalized_on | DATE NULL | |
+| start_month | INT | 1–12, varsayılan 1. C-10: yıl ortasında başlayan sitede ilk kesim ayı |
+| version | INT | ≥ 1, varsayılan 1. B-IP-03 revizyon sürümü |
+| previous_plan_id | UUID NULL → budget_plans | revize edilen önceki sürüm; **benzersiz** (bir sürümün tek revizyonu) |
+| rejected_on | DATE NULL | |
+| rejection_reason | TEXT NULL | `mistake` (sehven) · `wrong_entry` (yanlış giriş) · `resident_objection` (sakin itirazı) · `other`; `status = rejected` ⇔ dolu |
+| rejection_note | TEXT NULL | red açıklaması (3–500, zorunlu) |
 
-Hesaplanan: `total_annual_amount` = kalemlerin `annual_amount` toplamı.
+Hesaplanan: `total_annual_amount` = kalemlerin `annual_amount` toplamı; `next_plan_id` =
+`previous_plan_id`'si bu proje olan sürüm.
 
 ### `budget_items` [K] — işletme projesi kalemi
 | Sütun | Tip | Not |
@@ -445,6 +463,7 @@ kalemleri malikin hesabına.
 | reference | TEXT NULL | boşsa hesabın `reference_code`'u |
 | note | TEXT NULL | |
 | status | TEXT | `pending` (sakin bildirdi) · `confirmed` · `cancelled` |
+| receipt_group_id | UUID NULL | bölüm bazında tek tahsilatta (#100 C-21) aynı işlemde yazılan hesap başına tahsilatları bağlar (tek makbuz grubu); dizin `(site_id, receipt_group_id)`. Göç 0049 |
 
 ### `payment_allocations` [K] — tahsilatın hangi borca sayıldığı
 | Sütun | Tip | Not |
@@ -475,6 +494,10 @@ kalemleri malikin hesabına.
 | created_by_name | TEXT NULL | |
 
 Aynı transaction'da cari defterde borç (`source = refund`) ve kasada çıkış (`source = refund`).
+"İade" onay kuralı varsa iade onay talebi olarak bekler (`approval_requests.subject_type =
+ledger_accounts`); hesap başına tek açık iade talebi — kısmi benzersiz dizin
+`uq_approval_requests_open_refund (site_id, subject_id) WHERE action_type = 'refund' AND status IN
+('pending', 'revision_requested')` (#97, göç 0049).
 
 ### `bank_imports` [K] — banka ekstresi önizlemesi
 | Sütun | Tip | Not |
@@ -626,7 +649,9 @@ Hiçbiri silinmez. Hepsi (oy tablosu hariç) denetim kaydında.
 | description | TEXT | 3–200. **Sakinler bu metni görür** |
 | amount | NUMERIC(18,2) | > 0 (ters kayıtta negatif) |
 | date | DATE | belge tarihi. Gelecekte olamaz |
-| vendor | TEXT NULL | tedarikçi (≤ 100) |
+| vendor | TEXT NULL | tedarikçi (≤ 100); kart seçildiyse kartın adı |
+| vendor_id | UUID NULL → vendors | B-GD-03 tedarikçi kartı (isteğe bağlı) |
+| contract_id | UUID NULL → contracts | B-GD-05 sözleşme; karta bağlı sözleşmede `vendor_id` onunla aynı |
 | document_number | TEXT NULL | fatura no (≤ 50) |
 | note | TEXT NULL | (≤ 500) |
 | stored_file_id | UUID NULL → stored_files | fatura görüntüsü |
@@ -861,6 +886,8 @@ UPDATE/DELETE tetikleyiciyle reddedilir.
 | `persons.merged_into_id`, `merged_at` | kişi birleştirme izi; birleşen kişi listelenmez |
 | `registrations.requested_unit_id` | herkese açık formda listeden seçilen bölüm |
 | `sites.lifecycle_status`, `went_live_at` | `setup` / `live` (YAP-01); mevcut siteler `live` |
+| `sites.deactivated_at`, `deactivation_reason` | pasif site (göç 0047, A-ST-04): ikisi birlikte dolu/boş; veri yerinde, yazma kapalı, geri aktife alınır |
+| `sites.deleted_at` | yumuşak silme (göç 0047, A-ST-01/C-23): **yalnız** `lifecycle_status = setup` ve `went_live_at IS NULL` (CHECK). Silinirken `slug` → `{ek}-silindi-{8 hane}`, `name_key` → `{anahtar} (silindi …)` (ad ve ek yeniden kullanılabilir; asılları denetim kaydında). Satırlar silinmez |
 
 ### Güvenlik, devriye, otopark (göç 0030 — servis istekleri 40–46, K30) [K]
 
@@ -971,6 +998,16 @@ Hepsi kiracı tablosu (RLS), denetim kaydında; silme yok (pasifleştirme / duru
 | `emergency_settings` | site başına: `retention_days` (30), `auto_purge` (false — K8) |
 | `emergency_info_cards` | site başına tek kart (JSONB: toplanma alanları, telefonlar, talimatlar, blok notları), her yayında `version` artar |
 | `transparency_reports` | dönem (`year`, `month`; reddedilmemiş rapor dönemde tekil), `status` `draft` · `pending` · `published` · `rejected`, donmuş `content` (kişi/bölüm yok), `scope`, onay talebi bağı |
+
+## 9c. Sakin geçmişi ve platform ekibi (göç 0051 — backend #101, #102)
+
+| Tablo / sütun | Not |
+|---|---|
+| `gate_logs` | yeni indeks `ix_gate_logs_site_unit (site_id, unit_id, at)` — sakinin "geçişlerim" listesi |
+| `support_tickets.kind` | `software` · `process` · `other` (CHECK `ck_support_tickets_kind`, varsayılan `process`) — A-DS-01 |
+| `support_tickets.assigned_to_id`, `assigned_to_name` | atanan platform personeli (UUID NULL → users) + ad kopyası; `ix_support_tickets_assigned` |
+| `support_assignments` [K] | destek personelinin siteye ataması (B-MF-03): `user_id` → users, `assigned_by_name`, `removed_at`, `removed_by_name`; etkin atama `(site_id, user_id)` kısmi tekil (`removed_at IS NULL`). Kayıt silinmez |
+| `users.platform_role`, `sites.contract_*`, `customer_meetings` | §1–2 |
 
 ## 10. Eksik ama gerekecek
 

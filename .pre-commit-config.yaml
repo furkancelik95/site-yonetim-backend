@@ -7,15 +7,18 @@ repos:
       - id: no-commit-to-branch   # main'e doğrudan commit yok; dal aç, PR at
         args: [--branch, main]
       - id: detect-private-key
+      # Yazı tipleri (cari ekstre PDF'i, C-18) olduğu gibi pakete girer: boyut sınırı ve metin
+      # düzeltmeleri uygulanmaz (lisans metni de kaynaktaki gibi kalır).
       - id: check-added-large-files
         args: [--maxkb=500]
+        exclude: ^src/site_yonetim/assets/fonts/
       - id: check-merge-conflict
       - id: check-yaml
       - id: check-toml
       - id: end-of-file-fixer
-        exclude: ^docs/
+        exclude: ^(docs/|src/site_yonetim/assets/fonts/)
       - id: trailing-whitespace
-        exclude: ^docs/
+        exclude: ^(docs/|src/site_yonetim/assets/fonts/)
 
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1

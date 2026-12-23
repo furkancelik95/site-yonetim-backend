@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from site_yonetim.domain.access import Permission
 from site_yonetim.domain.approvals import ActionType
-from site_yonetim.domain.charging.periods import YearMonth
+from site_yonetim.domain.charging.periods import YearMonth, charge_months
 from site_yonetim.domain.finance import BudgetStatus, FinanceRuleError, Frequency
 from site_yonetim.domain.members import FormFieldError
 from site_yonetim.domain.money import ZERO, distribute, round_money
@@ -115,22 +115,23 @@ def _check_target(value: Decimal | None) -> None:
 async def _plan_lines(session: AsyncSession, plan: BudgetPlan) -> dict[uuid.UUID, list[Decimal]]:
     """İşletme projesi önerisi: kalemin yıllık tutarı kategorisine, takvimine göre aylara.
 
-    Aylık kalem 12 aya, 3 aylık kalem çeyrek başlarına `distribute` ile; yıllık ve tek seferlik
-    kalem Ocak'a. Toplam her zaman kalemin yıllık tutarıdır."""
+    Aylık kalem kesim aylarına (başlangıç ayından Aralık'a — C-10), 3 aylık kalem çeyrek
+    başlarına `distribute` ile; yıllık ve tek seferlik kalem başlangıç ayına. Toplam her zaman
+    kalemin yıllık tutarıdır (tahakkuk takvimiyle aynı: `charge_months`)."""
     out: dict[uuid.UUID, list[Decimal]] = defaultdict(lambda: [ZERO] * MONTHS)
     for item in await session.scalars(
         select(BudgetItem).where(BudgetItem.budget_plan_id == plan.id)
     ):
         months = out[item.expense_category_id]
         frequency = Frequency(item.frequency)
-        if frequency is Frequency.MONTHLY:
-            for index, part in enumerate(distribute(item.annual_amount, [Decimal(1)] * MONTHS)):
-                months[index] += part
-        elif frequency is Frequency.QUARTERLY:
-            for quarter, part in enumerate(distribute(item.annual_amount, [Decimal(1)] * 4)):
-                months[quarter * 3] += part
+        if frequency in (Frequency.MONTHLY, Frequency.QUARTERLY):
+            due = charge_months(frequency, plan.start_month)
+            for month, part in zip(
+                due, distribute(item.annual_amount, [Decimal(1)] * len(due)), strict=True
+            ):
+                months[month - 1] += part
         else:
-            months[0] += item.annual_amount
+            months[plan.start_month - 1] += item.annual_amount
     return dict(out)
 
 

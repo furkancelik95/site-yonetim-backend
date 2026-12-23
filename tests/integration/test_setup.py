@@ -58,7 +58,7 @@ async def test_kontrol_listesi_ve_canliya_alma(world: World) -> None:
     ]  # fmt: skip
     assert _item(before, "structure") == {
         "key": "structure", "label": "Yapı tanımlı (blok ve bölümler)", "ok": True,
-        "detail": "1 blok, 1 bölüm", "link": "daireler", "required": True,
+        "detail": "1 blok, 1 bölüm", "link": "daireler", "required": True, "units": [],
     }  # fmt: skip
     assert _item(before, "mfa")["required"] is False
     assert refused.status_code == 409

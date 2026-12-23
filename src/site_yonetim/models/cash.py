@@ -130,6 +130,8 @@ class Expense(TenantMixin, Base):
         tenant_fk("period_id", "periods"),
         tenant_fk("stored_file_id", "stored_files"),
         tenant_fk("cash_account_id", "cash_accounts"),
+        tenant_fk("vendor_id", "vendors"),
+        tenant_fk("contract_id", "contracts"),
         ForeignKeyConstraint(["site_id", "reversal_of_id"], ["expenses.site_id", "expenses.id"]),
         CheckConstraint("amount <> 0", name="amount_nonzero"),
         CheckConstraint("(reversal_of_id IS NULL) = (amount > 0)", name="reversal_negative"),
@@ -149,7 +151,10 @@ class Expense(TenantMixin, Base):
     description: Mapped[str] = mapped_column(Text)  # sakinler bu metni görür
     amount: Mapped[Decimal] = mapped_column(MONEY)  # ters kayıtta negatif
     date: Mapped[dt.date] = mapped_column(Date)  # belge tarihi
-    vendor: Mapped[str | None] = mapped_column(Text)
+    vendor: Mapped[str | None] = mapped_column(Text)  # serbest metin; kart seçilince kartın adı
+    # B-GD-03 / B-GD-05: tedarikçi kartı ve sözleşme bağı (isteğe bağlı; eski kayıtlarda boş)
+    vendor_id: Mapped[uuid.UUID | None]
+    contract_id: Mapped[uuid.UUID | None]
     document_number: Mapped[str | None] = mapped_column(Text)
     note: Mapped[str | None] = mapped_column(Text)
     stored_file_id: Mapped[uuid.UUID | None]

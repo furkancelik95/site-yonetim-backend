@@ -111,8 +111,10 @@ def report_xlsx(
     months: Sequence[tuple[int, Decimal, Decimal, Decimal]],
     categories: Sequence[tuple[str, Decimal, int, Decimal]],
     budget: Sequence[tuple[str, Decimal, Decimal, Decimal, Decimal, bool]],
+    month_categories: Sequence[tuple[int, str, Decimal, int, Decimal]] = (),
 ) -> bytes:
-    """3 sayfa: Özet (ay ay), Kategori, İşletme Projesi (docs/06 §2.9)."""
+    """4 sayfa: Özet (ay ay), Kategori, İşletme Projesi (docs/06 §2.9), Aylık Kategori
+    (A-BG-02: ay × kategori gerçekleşen gider)."""
     workbook = Workbook()
     summary = _sheet(workbook, "Özet", ("Dönem", "Gelir", "Gider", "Fark"), first=True)
     for month, income, expense, difference in months:
@@ -137,6 +139,11 @@ def report_xlsx(
     )
     for name, budgeted, actual, difference, usage, is_over in budget:
         _write_row(plan, (name, budgeted, actual, difference, usage, is_over))
+    monthly = _sheet(
+        workbook, "Aylık Kategori", ("Dönem", "Kategori", "Tutar", "Kayıt Sayısı", "Pay (%)")
+    )
+    for month, name, amount, count, share in month_categories:
+        _write_row(monthly, (format_period_tr(year, month), name, amount, count, share))
     return _bytes(workbook)
 
 

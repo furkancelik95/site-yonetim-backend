@@ -53,6 +53,7 @@ from site_yonetim.models import (
 )
 from site_yonetim.services import privacy as privacy_svc
 from site_yonetim.services import structure
+from site_yonetim.services.sites import site_operating
 from site_yonetim.services.vehicles import read_settings
 
 TEMPORARY_PASSWORD_BYTES = 12
@@ -216,7 +217,7 @@ async def site_of_token(factory: async_sessionmaker[AsyncSession], token: str) -
             site: Site | None = await session.scalar(
                 select(Site)
                 .join(Invitation, Invitation.site_id == Site.id)
-                .where(Invitation.token_hash == token_hash(token))
+                .where(Invitation.token_hash == token_hash(token), site_operating())
             )
     return site
 

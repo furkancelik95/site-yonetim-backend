@@ -38,7 +38,7 @@ from site_yonetim.api.v1.structure import (
 from site_yonetim.core.errors import ApiError, ForbiddenError, NotFoundError
 from site_yonetim.domain.access import Permission
 from site_yonetim.domain.approvals import ActionType
-from site_yonetim.domain.invitations import HouseholdStatus
+from site_yonetim.domain.invitations import SiteLifecycle
 from site_yonetim.domain.modules import ModuleKey
 from site_yonetim.domain.security import PackageStatus
 from site_yonetim.domain.structure import (
@@ -50,12 +50,11 @@ from site_yonetim.domain.structure import (
     UnitUsage,
     check_effective_date,
 )
-from site_yonetim.domain.vehicles import VehicleStatus
+from site_yonetim.domain.vehicles import VehicleStatus, display_plate
 from site_yonetim.models import (
     AccountBalance,
     Block,
     CommonArea,
-    HouseholdMember,
     LedgerAccount,
     Package,
     Person,
@@ -73,6 +72,7 @@ router = APIRouter(prefix="/sites/{slug}", tags=["site yapısı"])
 
 UnitsRead = Annotated[SiteContext, Depends(require_permission(Permission.UNITS_READ))]
 UnitsManage = Annotated[SiteContext, Depends(require_permission(Permission.UNITS_MANAGE))]
+PeopleRead = Annotated[SiteContext, Depends(require_permission(Permission.PEOPLE_READ))]
 PeopleManage = Annotated[SiteContext, Depends(require_permission(Permission.PEOPLE_MANAGE))]
 PeopleContact = Annotated[SiteContext, Depends(require_permission(Permission.PEOPLE_CONTACT))]
 FORM_ERROR = "Formda düzeltilmesi gereken alanlar var."
@@ -296,14 +296,17 @@ async def update_attributes(
 ) -> Written[UnitDetail]:
     """Yalnız gönderilen alanlar değişir. Kapanmış döneme düşen tarih 422 `period_locked`;
     ileri tarih planlanır (`applied=false`) ve tarihi gelince uygulanır. Geçmiş tahakkuk
-    değişmez."""
+    değişmez. Kurulumdaki sitede (C-09) ilk değer geçmiş tarihli girilebilir (yalnız kapanmış
+    dönem sınırı)."""
     unit, _, _ = await _load_unit(ctx, unit_id)
     data = body.model_dump(exclude_unset=True)
     effective = data.pop("effective_from")
     try:
-        check_effective_date(
-            effective, await svc.earliest_effective(ctx.session, today), "effective_from"
+        floor = await svc.attribute_effective_floor(
+            ctx.session, today, in_setup=ctx.site.lifecycle_status == SiteLifecycle.SETUP.value
         )
+        if floor is not None:
+            check_effective_date(effective, floor, "effective_from")
         if ("land_share_numerator" in data) != ("land_share_denominator" in data):
             raise StructureRuleError(
                 "land_share_incomplete",
@@ -487,6 +490,15 @@ class ShareGapOut(UnitRefOut):
     total: str = Field(description='malik hisse toplamı, "50.00"')
 
 
+class LandShareIssueOut(UnitRefOut):
+    issue: Literal["missing", "denominator_mismatch"] = Field(
+        description="missing: pay/payda yok · denominator_mismatch: payda sitedeki en sık "
+        "paydadan farklı"
+    )
+    land_share_numerator: int | None
+    land_share_denominator: int | None
+
+
 class StructureSummaryOut(BaseModel):
     unit_count: int
     active_unit_count: int
@@ -498,6 +510,10 @@ class StructureSummaryOut(BaseModel):
     units_without_owner: list[UnitRefOut]
     units_shares_incomplete: list[ShareGapOut]
     common_area_count: int
+    land_share_issues: list[LandShareIssueOut] = Field(
+        description="A-ST-02: arsa payı sorunlu bölümler (blok/no sırasıyla ilk 100)"
+    )
+    land_share_issue_count: int = Field(description="arsa payı sorunlu bölümlerin tamamı")
 
 
 @router.get("/structure/summary", summary="Yapı özeti ve uyarılar")
@@ -519,6 +535,17 @@ async def structure_summary(ctx: UnitsRead, today: TodayDep) -> StructureSummary
             for u in s.units_shares_incomplete
         ],
         common_area_count=s.common_area_count,
+        land_share_issues=[
+            LandShareIssueOut(
+                id=u.id,
+                display_name=u.display_name,
+                issue=u.issue,  # type: ignore[arg-type]
+                land_share_numerator=u.numerator,
+                land_share_denominator=u.denominator,
+            )
+            for u in s.land_share_issues
+        ],
+        land_share_issue_count=s.land_share_issue_count,
     )
 
 
@@ -533,7 +560,10 @@ class UnitOverviewOut(BaseModel):
     warnings: list[Literal["no_owner", "shares_incomplete", "no_land_share"]]
     packages_waiting: int
     vehicles: int
-    household: int
+    household: int = Field(
+        description="hanede yaşayan kişi: bugünkü kiracı ve oturanlar + bitmemiş hane üyeleri "
+        "(aynı kişi bir kez sayılır; A-BB-01)"
+    )
 
 
 @router.get("/units/{unit_id}/overview", summary="Bölüm kartı özeti")
@@ -590,17 +620,7 @@ async def unit_overview(ctx: UnitsRead, unit_id: uuid.UUID, today: TodayDep) -> 
         )
         or 0
     )
-    household = (
-        await session.scalar(
-            select(func.count())
-            .select_from(HouseholdMember)
-            .where(
-                HouseholdMember.unit_id == unit.id,
-                HouseholdMember.status != HouseholdStatus.ENDED.value,
-            )
-        )
-        or 0
-    )
+    household = await svc.household_count(session, unit.id, today)
     return UnitOverviewOut(
         balance=balance,
         share_total=f"{share_total:.2f}",
@@ -665,6 +685,120 @@ async def people_duplicates(ctx: PeopleManage) -> list[DuplicateGroupOut]:
             )
         )
     return out
+
+
+# --- Kişi ayrıntısı (A-KS-05) ------------------------------------------------------------
+
+
+class PersonUnitOut(BaseModel):
+    party_id: uuid.UUID
+    unit_id: uuid.UUID
+    unit_name: str = Field(description="`A-12`")
+    role: PartyRole
+    share_percent: str = Field(description='malik hissesi, "100.00"')
+    start_date: dt.date
+    end_date: dt.date | None
+    is_current: bool
+
+
+class PersonVehicleOut(BaseModel):
+    id: uuid.UUID
+    unit_id: uuid.UUID
+    unit_name: str
+    plate: str = Field(description="normalize: `34ABC123`")
+    plate_display: str = Field(description="`34 ABC 123`")
+    brand_model: str | None
+    color: str | None
+    kind: str
+    status: str
+
+
+class PersonAccountOut(BaseModel):
+    id: uuid.UUID
+    unit_id: uuid.UUID
+    unit_name: str
+    kind: str
+    reference_code: str
+    is_closed: bool
+
+
+class PersonDetailOut(PersonOut):
+    current_roles: list[PartyRole] = Field(description="bugün etkin ilişkilerin rolleri")
+    has_login: bool = Field(description="sakin giriş hesabı bağlı mı")
+    units: list[PersonUnitOut] | None = Field(
+        description="ilişkiler (geçmiş dahil, yeniden eskiye); units.read yoksa null"
+    )
+    vehicles: list[PersonVehicleOut] | None = Field(
+        description="sahibi olduğu etkin/onay bekleyen araçlar; units.read yoksa null"
+    )
+    accounts: list[PersonAccountOut] | None = Field(
+        description="cari hesaplar (referans kodu); units.read yoksa null"
+    )
+
+
+@router.get("/people/{person_id}", summary="Kişi ayrıntısı: bölümleri, rolleri, araçları")
+async def person_detail(ctx: PeopleRead, person_id: uuid.UUID, today: TodayDep) -> PersonDetailOut:
+    """Kişiler ekranındaki hızlı bakış için (A-KS-05, A-GN-01). İletişim alanı diğer kişi
+    uçlarındaki kuralla: yalnız `people.contact` ile ve maskeli. Bölüm, araç ve hesap listeleri
+    `units.read` ister (İK gibi yalnız kişi okuyan roller için null)."""
+    detail = await people_svc.person_detail(ctx.session, person_id)
+    if detail is None:
+        raise NotFoundError("Kişi bulunamadı.")
+    person = detail.person
+    current = [
+        p for p, _ in detail.parties if p.start_date <= today and (p.end_date or today) >= today
+    ]
+    units_visible = ctx.access.can(Permission.UNITS_READ)
+    base = PersonOut.of(person, contact=can_contact(ctx))
+    return PersonDetailOut(
+        **base.model_dump(),
+        current_roles=sorted({PartyRole(p.role) for p in current}, key=list(PartyRole).index),
+        has_login=person.user_id is not None,
+        units=[
+            PersonUnitOut(
+                party_id=p.id,
+                unit_id=p.unit_id,
+                unit_name=name,
+                role=PartyRole(p.role),
+                share_percent=f"{p.share_percent:.2f}",
+                start_date=p.start_date,
+                end_date=p.end_date,
+                is_current=p in current,
+            )
+            for p, name in detail.parties
+        ]
+        if units_visible
+        else None,
+        vehicles=[
+            PersonVehicleOut(
+                id=v.id,
+                unit_id=v.unit_id,
+                unit_name=name,
+                plate=v.plate,
+                plate_display=display_plate(v.plate),
+                brand_model=v.brand_model,
+                color=v.color,
+                kind=v.kind,
+                status=v.status,
+            )
+            for v, name in detail.vehicles
+        ]
+        if units_visible
+        else None,
+        accounts=[
+            PersonAccountOut(
+                id=a.id,
+                unit_id=a.unit_id,
+                unit_name=name,
+                kind=a.kind,
+                reference_code=a.reference_code,
+                is_closed=a.is_closed,
+            )
+            for a, name in detail.accounts
+        ]
+        if units_visible
+        else None,
+    )
 
 
 class MergeIn(BaseModel):

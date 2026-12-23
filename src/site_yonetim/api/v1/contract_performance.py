@@ -54,9 +54,10 @@ from site_yonetim.domain.contract_performance import (
 from site_yonetim.domain.finance import FinanceRuleError
 from site_yonetim.domain.members import FormFieldError
 from site_yonetim.domain.text import format_date_tr, format_money_tr
-from site_yonetim.models import Contract, ContractEscalation, ContractScorecard
+from site_yonetim.models import Contract, ContractEscalation, ContractScorecard, Vendor
 from site_yonetim.services import contract_performance as svc
 from site_yonetim.services import contracts as contracts_svc
+from site_yonetim.services import purchasing as purchasing_svc
 from site_yonetim.services.approvals import ApprovalError
 
 router = APIRouter(prefix="/sites/{slug}/contracts/{contract_id}", tags=["sözleşme"])
@@ -186,9 +187,7 @@ class ContractVendorOut(BaseModel):
 
 
 class ContractPerformanceOut(BaseModel):
-    vendor_id: uuid.UUID | None = Field(
-        description="tedarikçi kartı (P10); kart bilgisi satın alma paketiyle gelecek"
-    )
+    vendor_id: uuid.UUID | None = Field(description="tedarikçi kartı (B-GD-05)")
     vendor: ContractVendorOut | None
     kpis: list[ContractKpiOut]
     penalties: list[ContractPenaltyRuleOut]
@@ -209,9 +208,22 @@ async def _performance(
         contracts_svc.amount_at(rows, today) if rows else (contract.amount, contract.period)
     )
     cards = await svc.last_cards(ctx.session, contract.id)
+    vendor = None
+    if contract.vendor_id is not None:
+        name = await ctx.session.scalar(select(Vendor.name).where(Vendor.id == contract.vendor_id))
+        stats = (await purchasing_svc.vendor_stats(ctx.session, [contract.vendor_id]))[
+            contract.vendor_id
+        ]
+        if name is not None:
+            vendor = ContractVendorOut(
+                id=contract.vendor_id,
+                name=name,
+                rating_avg=Decimal(stats.rating_avg) if stats.rating_avg else None,
+                rating_count=stats.rating_count,
+            )
     return ContractPerformanceOut(
         vendor_id=contract.vendor_id,
-        vendor=None,
+        vendor=vendor,
         kpis=[
             ContractKpiOut(
                 id=k.id,

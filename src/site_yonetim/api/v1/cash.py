@@ -132,6 +132,8 @@ async def create_account(
             today=today,
             created_by=current.user.full_name,
         )
+        site = await ctx.session.merge(ctx.site)
+        await svc.sync_site_payment(ctx.session, site, account, previous_iban=None)
     except FinanceRuleError as exc:
         raise finance_error(exc) from exc
     result = Written(
@@ -139,6 +141,48 @@ async def create_account(
     )
     await commit_with_key(ctx.session, idem, status.HTTP_201_CREATED, result)
     return result
+
+
+class CashAccountPatch(BaseModel):
+    """C-01: hesap bilgisi düzenleme. Yalnız gönderilen alanlar değişir. Tür, açılış bakiyesi
+    ve açılış tarihi buradan değişmez (para düzeltmesi hareketle yapılır)."""
+
+    name: str | None = Field(default=None, min_length=2, max_length=60)
+    bank_name: str | None = Field(default=None, max_length=100)
+    iban: str | None = Field(
+        default=None, max_length=50, description="TR + mod-97; boş metin ya da null IBAN'ı kaldırır"
+    )
+    note: str | None = Field(default=None, max_length=500)
+    is_active: bool | None = Field(
+        default=None, description="false: hesabı kapat (bakiye sıfır olmalı) · true: yeniden aç"
+    )
+
+
+@router.patch(
+    "/cash-accounts/{account_id}",
+    summary="Hesap bilgisini düzenle (ad, banka, IBAN, not, açık/kapalı)",
+    response_model=Written[CashAccountOut],
+)
+async def update_account(
+    account_id: uuid.UUID, ctx: CashManage, body: CashAccountPatch
+) -> Written[CashAccountOut]:
+    """Sitenin banka hesabının IBAN'ı sakin ödeme bilgisini ve kurulum kontrol listesindeki
+    IBAN maddesini besler (C-01, C-02, C-04). Hatalar: 422 `invalid_iban` · `invalid_name`
+    (`fields`), 409 `cash_account_exists` · `cash_account_has_balance`."""
+    account = await _account(ctx, account_id)
+    changes = body.model_dump(include=body.model_fields_set)
+    if "name" in changes and changes["name"] is None:
+        changes.pop("name")
+    previous_iban = account.iban
+    try:
+        await svc.update_account(ctx.session, account, changes)
+        site = await ctx.session.merge(ctx.site)
+        await svc.sync_site_payment(ctx.session, site, account, previous_iban=previous_iban)
+    except FinanceRuleError as exc:
+        raise finance_error(exc) from exc
+    out = await _account_out(ctx, account.id)
+    await ctx.session.commit()
+    return Written(data=out, message=f"'{account.name}' hesabının bilgileri güncellendi.")
 
 
 # --- Ekstre ---------------------------------------------------------------------------

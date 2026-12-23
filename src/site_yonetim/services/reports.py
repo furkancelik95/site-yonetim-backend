@@ -5,7 +5,7 @@ Toplamalar veritabanında (docs/08 §3.2); sorgu sayısı veri miktarından bağ
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -113,6 +113,33 @@ async def _categories(session: AsyncSession, year: int) -> list[CategoryAmount]:
     return [CategoryAmount(cid, name, Decimal(total), count) for cid, name, total, count in rows]
 
 
+async def _month_categories(session: AsyncSession, year: int) -> dict[int, list[CategoryShare]]:
+    """A-BG-02: ay × kategori gerçekleşen gider — tek sorgu, veritabanında toplanır."""
+    month = extract("month", Expense.date)
+    rows = await session.execute(
+        select(
+            month,
+            ExpenseCategory.id,
+            ExpenseCategory.name,
+            func.sum(Expense.amount),
+            func.count(),
+        )
+        .join(
+            ExpenseCategory,
+            and_(
+                ExpenseCategory.id == Expense.expense_category_id,
+                ExpenseCategory.site_id == Expense.site_id,
+            ),
+        )
+        .where(Expense.date >= date(year, 1, 1), Expense.date < date(year + 1, 1, 1), realized())
+        .group_by(month, ExpenseCategory.id, ExpenseCategory.name)
+    )
+    grouped: dict[int, list[CategoryAmount]] = defaultdict(list)
+    for m, cid, name, total, count in rows:
+        grouped[int(m)].append(CategoryAmount(cid, name, Decimal(total), count))
+    return {m: category_shares(items) for m, items in grouped.items()}
+
+
 async def _year_plan(session: AsyncSession, year: int) -> BudgetPlan | None:
     """O yılın projesi: kesinleşmiş, yoksa yerini yenisine bırakmış olan (taslak sayılmaz)."""
     plan: BudgetPlan | None = await session.scalar(
@@ -139,6 +166,7 @@ class IncomeExpenseReport:
     budget: list[BudgetLine]
     cash_balance: Decimal
     years: list[int]
+    month_categories: dict[int, list[CategoryShare]] = field(default_factory=dict)
 
     @property
     def total_income(self) -> Decimal:
@@ -182,6 +210,7 @@ async def income_expense(session: AsyncSession, year: int, today: date) -> Incom
         budget=budget,
         cash_balance=await cash.total_balance(session),
         years=await available_years(session, today),
+        month_categories=await _month_categories(session, year),
     )
 
 

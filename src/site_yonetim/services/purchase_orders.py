@@ -856,6 +856,7 @@ async def mark_paid(
             amount=invoice.total,
             day=invoice.invoice_date,
             vendor=vendor_name,
+            vendor_id=invoice.vendor_id,
             document_number=invoice.number,
             note=f"{order.number} siparişi (satın alma)",
             paid=True,

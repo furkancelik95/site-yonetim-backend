@@ -6,6 +6,9 @@
 - Aynı plaka başka bölümde etkinse 409; personel `force` ile yine ekler, sakin ekleyemez.
 - Sakin kaydı, ayar açıksa `pending` olur ve yönetim onaylar.
 - Kaldırma/pasif silmez: `inactive` geçmişte kalır, kapı ekranında görünmez.
+- Araç sahibi bölümün tarafı olmalı: bugün ya da ileride etkin malik, kiracı veya oturan
+  (A-AR-02). Kiracılı dairenin maliki de sahip olabilir (A-AR-03); vekil olamaz.
+- Personel düzenlemesinde plaka ve sahip değişebilir (A-AR-01); plaka kuralları eklemedekiyle aynı.
 """
 
 import uuid
@@ -144,6 +147,105 @@ async def default_owner(session: AsyncSession, unit_id: uuid.UUID, today: date) 
     return candidates[0][0] if candidates else None
 
 
+VEHICLE_OWNER_ROLES = (PartyRole.OWNER.value, PartyRole.TENANT.value, PartyRole.RESIDENT.value)
+
+
+async def check_owner(
+    session: AsyncSession, unit_id: uuid.UUID, person_id: uuid.UUID, today: date
+) -> None:
+    """Sahip bölümün malik, kiracı ya da oturanı olmalı (bitmemiş ilişki; A-AR-02/03)."""
+    found = await session.scalar(
+        select(UnitParty.id)
+        .where(
+            UnitParty.unit_id == unit_id,
+            UnitParty.person_id == person_id,
+            UnitParty.role.in_(VEHICLE_OWNER_ROLES),
+            or_(UnitParty.end_date.is_(None), UnitParty.end_date >= today),
+        )
+        .limit(1)
+    )
+    if found is None:
+        raise VehicleRuleError(
+            422,
+            "owner_not_party",
+            "Seçilen kişi bu bölümün maliki, kiracısı ya da oturanı değil. Sahibi bölümün "
+            "kişilerinden seçin ya da önce kişiyi bölüme ekleyin.",
+            "owner_person_id",
+        )
+
+
+async def _check_plate(
+    session: AsyncSession,
+    unit_id: uuid.UUID,
+    plate: str,
+    *,
+    by_resident: bool,
+    force: bool,
+    except_id: uuid.UUID | None = None,
+) -> None:
+    """Biçim; aynı bölümde etkin aynı plaka (409); başka bölümde etkinse `force` ister."""
+    if not is_valid_plate(plate):
+        raise VehicleRuleError(422, "validation", PLATE_FORMAT_MESSAGE, "plate")
+    rows = (
+        await session.execute(
+            select(Vehicle.unit_id, Unit.number, Block.name)
+            .join(Unit, and_(Unit.id == Vehicle.unit_id, Unit.site_id == Vehicle.site_id))
+            .join(Block, and_(Block.id == Unit.block_id, Block.site_id == Unit.site_id))
+            .where(
+                Vehicle.plate == plate,
+                Vehicle.status != VehicleStatus.INACTIVE.value,
+                *([Vehicle.id != except_id] if except_id is not None else []),
+            )
+        )
+    ).all()
+    if any(row[0] == unit_id for row in rows):
+        raise VehicleRuleError(409, "already_registered", "Bu plaka bu bölümde zaten kayıtlı.")
+    if rows and (by_resident or not force):
+        _, number, block = rows[0]
+        other = f"{block}-{number}" if block else number
+        hint = " Site yönetimine başvurun." if by_resident else " Yine de eklemek için onaylayın."
+        raise VehicleRuleError(
+            409,
+            "plate_active_elsewhere",
+            f"{display_plate(plate)} plakası {other} bölümünde kayıtlı.{hint}",
+        )
+
+
+async def change(
+    session: AsyncSession,
+    vehicle: Vehicle,
+    *,
+    today: date,
+    force: bool,
+    plate: str | None = None,
+    owner_person_id: uuid.UUID | None = None,
+    reset_owner: bool = False,
+) -> None:
+    """Personel düzenlemesi (A-AR-01): plaka ve sahip. `reset_owner`: sahip boş gönderildi —
+    eklemedeki gibi bugünkü kiracı/oturan, yoksa malik atanır."""
+    if plate is not None:
+        normalized = normalize_plate(plate)
+        if normalized != vehicle.plate:
+            if vehicle.status != VehicleStatus.INACTIVE.value:
+                await _check_plate(
+                    session,
+                    vehicle.unit_id,
+                    normalized,
+                    by_resident=False,
+                    force=force,
+                    except_id=vehicle.id,
+                )
+            elif not is_valid_plate(normalized):
+                raise VehicleRuleError(422, "validation", PLATE_FORMAT_MESSAGE, "plate")
+            vehicle.plate = normalized
+    if owner_person_id is not None:
+        if owner_person_id != vehicle.owner_person_id:
+            await check_owner(session, vehicle.unit_id, owner_person_id, today)
+            vehicle.owner_person_id = owner_person_id
+    elif reset_owner:
+        vehicle.owner_person_id = await default_owner(session, vehicle.unit_id, today)
+
+
 @dataclass(frozen=True, slots=True)
 class NewVehicle:
     plate: str
@@ -168,6 +270,8 @@ async def add(
     plate = normalize_plate(data.plate)
     if not is_valid_plate(plate):
         raise VehicleRuleError(422, "validation", PLATE_FORMAT_MESSAGE, "plate")
+    if data.owner_person_id is not None:
+        await check_owner(session, unit.id, data.owner_person_id, today)
     if data.kind is VehicleKind.GUEST and data.valid_until is None:
         raise VehicleRuleError(
             422, "validation", "Misafir aracı için geçerlilik tarihi zorunlu.", "valid_until"

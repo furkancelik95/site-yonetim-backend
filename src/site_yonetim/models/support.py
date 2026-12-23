@@ -36,6 +36,7 @@ from site_yonetim.domain.support import (
     SupportSessionStatus,
     SupportTier,
     TicketCategory,
+    TicketKind,
     TicketPriority,
     TicketStatus,
     ViewAsStatus,
@@ -46,6 +47,7 @@ class SupportTicket(TenantMixin, Base):
     __tablename__ = "support_tickets"
     __table_args__ = tenant_table_args(
         CheckConstraint(enum_check("category", TicketCategory), name="category"),
+        CheckConstraint(enum_check("kind", TicketKind), name="kind"),
         CheckConstraint(enum_check("priority", TicketPriority), name="priority"),
         CheckConstraint(enum_check("status", TicketStatus), name="status"),
         CheckConstraint(enum_check("support_tier", SupportTier), name="support_tier"),
@@ -53,10 +55,15 @@ class SupportTicket(TenantMixin, Base):
         UniqueConstraint("number"),
         Index("ix_support_tickets_site_created", "site_id", "created_at"),
         Index("ix_support_tickets_status", "status"),
+        Index("ix_support_tickets_assigned", "assigned_to_id"),
     )
 
     number: Mapped[int] = mapped_column(Integer)
     category: Mapped[str] = mapped_column(Text)
+    # Tür (A-DS-01): hangi ekibin alanı; kategori konudur
+    kind: Mapped[str] = mapped_column(
+        Text, default=TicketKind.PROCESS.value, server_default=TicketKind.PROCESS.value
+    )
     priority: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, default=TicketStatus.OPEN.value)
     title: Mapped[str] = mapped_column(Text)
@@ -78,6 +85,32 @@ class SupportTicket(TenantMixin, Base):
     # SLA işi (15 dakikada bir) aşımı ilk gördüğü an — raporlama
     first_breached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     resolve_breached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Atanan destek personeli (B-MF-03): açılışta sitenin atanmış personeli; sonra yeniden atanır
+    assigned_to_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    assigned_to_name: Mapped[str | None] = mapped_column(Text)
+
+
+class SupportAssignment(TenantMixin, Base):
+    """Destek personelinin siteye ataması (B-MF-03). Kiracı tablosu (destek oturumu gibi site
+    verisi): platform tarafı bilinçli `all_sites_scope()` ile okur, siteye o sitenin kapsamında
+    yazar. Atama silinmez; kaldırılınca `removed_at` dolar (geçmiş kalır)."""
+
+    __tablename__ = "support_assignments"
+    __table_args__ = tenant_table_args(
+        Index(
+            "uq_support_assignments_active",
+            "site_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("removed_at IS NULL"),
+        ),
+        Index("ix_support_assignments_user", "user_id"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    assigned_by_name: Mapped[str] = mapped_column(Text)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    removed_by_name: Mapped[str | None] = mapped_column(Text)
 
 
 class SupportTicketMessage(TenantMixin, Base):

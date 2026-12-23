@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from site_yonetim.api.deps import AuthenticatedUserDep, FactoryDep, NowDep, TodayDep
 from site_yonetim.domain.access import AccessMode, RoleGrant, RoleScope, SiteAccess, UserAccess
 from site_yonetim.domain.mfa import MfaStatus
+from site_yonetim.domain.platform_team import role_of
 from site_yonetim.services import privacy as privacy_svc
 from site_yonetim.services.access import load_user_access
 from site_yonetim.services.mfa import required_for
@@ -96,7 +97,16 @@ class MeResponse(BaseModel):
     user_id: uuid.UUID
     full_name: str
     kind: str
-    is_platform_admin: bool
+    is_platform_admin: bool = Field(description="platform ekibi üyesi (platform paneli)")
+    platform_role: str | None = Field(
+        default=None,
+        description="platform ekibindeki rol: admin · support · developer · accounting · sales "
+        "(B-MF-02); ekip üyesi değilse null",
+    )
+    platform_permissions: list[str] = Field(
+        default_factory=list,
+        description="platform ekibi izinleri (`GET /platform/roles`); menüyü buna göre göster",
+    )
     can_see_portfolio: bool
     must_change_password: bool = Field(
         description="true: geçici parola — önce `POST /auth/change-password`"
@@ -156,8 +166,11 @@ async def me(
     out = MeResponse.of(
         access, must_change_password=user.must_change_password, consent_required=pending
     )
+    role = role_of(user.is_platform_admin, user.platform_role) if user.is_active else None
     return out.model_copy(
         update={
+            "platform_role": role.key.value if role else None,
+            "platform_permissions": sorted(p.value for p in role.permissions) if role else [],
             "email": user.email,
             "phone": user.phone,
             "mfa_enabled": state.enabled,

@@ -258,6 +258,56 @@ def quorum_unreachable(*, approvals: int, rejections: int, eligible: int, requir
     return approvals + (eligible - approvals - rejections) < required
 
 
+def unstaffed_step_message(index: int, step: Step, eligible: int) -> str | None:
+    """Talep açılırken adımın onaycısı yetmiyor mu (A-FN-02/03)? Talep eden onaycı listesinden
+    çıktıktan sonra kalan `eligible` kişi adımın gerektirdiği onayı veremiyorsa talep **hiç
+    açılmaz** — kimsenin kutusuna düşmeyen, sessizce bekleyen talep olmaz. Yeterliyse None.
+    `index` 1'den sayar (kural formundaki `steps.{n}` ile aynı)."""
+    roles = ", ".join(step.roles)
+    if eligible == 0:
+        return (
+            f"{index}. onay adımını ({roles}) onaylayacak başka kullanıcı yok; talebi açan kendi "
+            "talebini onaylayamaz. Onay kuralını ya da rol atamalarını düzenleyin."
+        )
+    required = step.quorum.required(eligible)
+    if required > eligible:
+        return (
+            f"{index}. onay adımı ({roles}) {required} onay istiyor ama talebi açan dışında "
+            f"{eligible} onaycı var. Onay kuralını ya da rol atamalarını düzenleyin."
+        )
+    return None
+
+
+class CannotDecide(StrEnum):
+    """Oturumdaki kişi bu talepte neden karar veremiyor (A-FN-03; ekran nedeni tahmin etmez)."""
+
+    NOT_PENDING = "not_pending"  # talep karar beklemiyor (sonuçlandı ya da revizyonda)
+    OWN_REQUEST = "own_request"  # talebi kendisi açtı (görev ayrılığı)
+    ALREADY_DECIDED = "already_decided"  # bu sürümde kararını verdi
+    DECIDED_BY_DELEGATE = "decided_by_delegate"  # hakkını vekili kullandı
+    ROLE_CHANGED = "role_changed"  # onaycıydı ama rolü değişti
+    STEP_NOT_OPEN = "step_not_open"  # onaycısı olduğu adım henüz açılmadı (sıralı)
+    NOT_ASSIGNED = "not_assigned"  # rol adım açıldıktan sonra verildi; onaycılar o an belirlendi
+    NOT_AN_APPROVER = "not_an_approver"  # bu talepte onaycı değil
+
+
+CANNOT_DECIDE_MESSAGES: dict[CannotDecide, str] = {
+    CannotDecide.NOT_PENDING: "Bu talep artık karar beklemiyor.",
+    CannotDecide.OWN_REQUEST: "Kendi açtığınız talebi onaylayamazsınız.",
+    CannotDecide.ALREADY_DECIDED: "Bu talepte kararınızı verdiniz.",
+    CannotDecide.DECIDED_BY_DELEGATE: "Bu talepte sizin yerinize vekiliniz karar verdi.",
+    CannotDecide.ROLE_CHANGED: "Bu sitedeki rolünüz değişti; bu talepte karar veremezsiniz.",
+    CannotDecide.STEP_NOT_OPEN: (
+        "Onaycısı olduğunuz adım henüz açılmadı; önceki adımın sonuçlanması bekleniyor."
+    ),
+    CannotDecide.NOT_ASSIGNED: (
+        "Onaycılar adım açıldığı anda belirlendi; rol size sonradan verildiği için bu talepte "
+        "karar veremezsiniz."
+    ),
+    CannotDecide.NOT_AN_APPROVER: "Bu talepte onaycı değilsiniz.",
+}
+
+
 # --- Süre ---------------------------------------------------------------------------------
 
 

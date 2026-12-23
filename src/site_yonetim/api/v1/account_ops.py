@@ -1,5 +1,5 @@
 """Cari hesap işlemleri — frontend servis istekleri 02 (devir bakiye, issue #25) ve 03 (iade,
-issue #26).
+issue #26); hesaba bağlı bekleyen onaylar (#97 A-FN-01).
 
 Para yazar: `Idempotency-Key` kabul eder (iadede zorunlu); tekrar gönderimde ilk yanıt döner.
 İşlem denetim kaydına tek satır olarak yazılır (defter satırları türetilmiş, `models/audit.py`).
@@ -13,6 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 
 from site_yonetim.api.deps import (
     CurrentUserDep,
@@ -21,8 +22,10 @@ from site_yonetim.api.deps import (
     TodayDep,
     require_permission,
 )
-from site_yonetim.api.schemas import ApprovalPendingOut, Money, Written
+from site_yonetim.api.schemas import ApprovalPendingOut, Money, Page, PageParams, Written
+from site_yonetim.api.v1.approvals import RequestListItem, list_item
 from site_yonetim.api.v1.finance_common import (
+    FinanceRead,
     IdempotencyDep,
     commit_with_key,
     finance_error,
@@ -212,3 +215,29 @@ async def record_refund(
     )
     await commit_with_key(ctx.session, idem, status.HTTP_201_CREATED, written)
     return written
+
+
+# --- Hesaba bağlı bekleyen onaylar (A-FN-01) ------------------------------------------
+
+
+@router.get(
+    "/accounts/{account_id}/pending-approvals",
+    summary="Cari hesaba bağlı bekleyen onaylar (iade, ödeme planı, ücret, ihtarname, düzeltme)",
+)
+async def account_pending_approvals(
+    account_id: uuid.UUID, ctx: FinanceRead, paging: Annotated[PageParams, Depends()]
+) -> Page[RequestListItem]:
+    """Sonuçlanmamış (bekleyen ya da revizyondaki) talepler, en yeni üstte. Onaydaki iade
+    bakiyeye henüz yansımadığından cari ekranında ayrıca gösterilir. Kararı onay ekranında
+    verilir (`/approvals/{id}`)."""
+    if await account_svc.account_row(ctx.session, account_id) is None:
+        raise NotFoundError("Cari hesap bulunamadı.")
+    query = account_svc.pending_approvals_query(account_id)
+    total = await ctx.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = list(await ctx.session.scalars(query.offset(paging.offset).limit(paging.page_size)))
+    return Page(
+        items=[await list_item(ctx, r) for r in rows],
+        page=paging.page,
+        page_size=paging.page_size,
+        total=total,
+    )

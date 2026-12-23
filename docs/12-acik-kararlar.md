@@ -97,6 +97,16 @@ istekleri 75–77'den.
 | Açılış bakiyesi aktarımı onayı | Mutabakat (toplam tutmalı) zorunlu; onay kuralına bağlı değil (doküman "varsayılan iki kişi" der) | K21 sırası: finans işlemleri onaya bağlanırken |
 | İletişim görünürlüğü (D-22) | Yeni izin `people.contact` (yalnız Yönetici): liste/ayrıntıda maskeli, açma denetimli; YK ve diğerleri null. Muhasebe iletişim görmez | Muhasebenin borç takibi için açma hakkı ürün kararı |
 
+### Yapı ve kişiler test notları (#96, #100 C-06/C-19 — 23.12.2026) — uygulanan varsayımlar
+| Konu | Şu anki davranış | Bekleyen |
+|---|---|---|
+| Aktarımda kayıtlı malik/kiracı farklı | Değiştirilmez, satıra uyarı; devir/çıkış bölüm kartından | Aktarımla malik değişimi istenirse ürün kararı |
+| Aktarımla kayıtlı bölüme eklenen ilişkinin başlangıcı | Bölümde cari hareketi varsa bugün, yoksa yılın 1 Ocak'ı | — |
+| Hane sayısı (A-BB-01) | Etkin kiracı + oturan + bitmemiş hane üyesi (davetli dahil), tekil kişi; malik sayılmaz | A-BB-05 "dolu bölüm" tanımı kararıyla birlikte malikin sayılması |
+| Sona erdirmeyi geri alma (A-KS-02) | Bitiş silinir, hesaplar ilişki eklemedeki kuralla açılır/kapanır; aradaki tahakkuk yeniden dağıtılmaz (`charges_after_end` ile uyarı); bitişin ertesi günü kapanmış dönemdeyse yapılmaz | Aradaki tahakkukların düzeltilmesi elle (iptal + yeniden tahakkuk) |
+| Araç sahibi (A-AR-02/03) | Sahip bugün bölümün malik/kiracı/oturanı olmalı; ilişkisi biten kişinin kayıtlı araçları değişmez | İlişki bitince aracın pasife alınması |
+| Bekleyen ürün kararları | A-KS-04 (TCKN, eş/çocuk ilişkisi) ve A-BB-05 ("dolu bölüm") yapılmadı | Karar listesi #6, #5 |
+
 ### Finans motoru uygulama notları (P03b, 27.10.2026)
 
 - **D-10 kesinleşmiş tahakkukta düzeltme (FIN-05):** satır bazlı; borcun güncel defter hareketi
@@ -115,6 +125,49 @@ istekleri 75–77'den.
   isteğe bağlı.
 - **Taslak istisnaları (FIN-05 adım 5)** ve "sorumlu atanmalı" işareti yok; istisna kesinleşmeden
   sonra satır düzeltmesiyle yapılır.
+
+### Test notları — tahakkuk, işletme projesi, gider (#98, #99; 23.12.2026) — uygulanan varsayımlar
+
+- **C-10 başlangıç ayı:** docs/04'te ve kodda yıl ortası başlangıç için kural yoktu. Uygulanan:
+  yıllık tutar **başlangıç ayından yıl sonuna kalan aylara** `distribute` ile bölünür (12'ye
+  değil; 60.000 TL, Temmuz → ayda 10.000, kuruş kaybı yok). Başlangıçtan önceki dönemlerde kalem
+  kesilmez; üç aylık kalem başlangıç ayı + sonraki çeyrek başlarında, yıllık kalem başlangıç
+  ayında kesilir. **Açık:** başlangıç ayı yalnız projenin mali yılında geçerlidir; yeni proje
+  kesinleşmeden sonraki yılın dönemleri kesilirse eski kural (12'ye bölme) uygulanır — o yıl
+  için yeni proje hazırlanmalı. Farklı bir kural istenirse (ör. aynı aylık tutarla devam) PM kararı.
+- **C-11 geçmişte kalan vade:** yalnız önizlemede ve vade verilmediğinde; hedef tarih K25 vade
+  günü kuralıyla bugünden hesaplanır (17.11'de Kasım → 10.12). Vadesiz `POST /charge-runs`,
+  otomatik takvim ve elle verilen vade eski davranışla (geriye uyum; geçmiş dönemi bilerek
+  vadesi geçmiş yazan senaryolar bozulmasın).
+- **B-IP-04 red:** `draft` ve `notified` reddedilebilir; `finalized` reddedilmez (İİK m.68 belgesi
+  — revize edilir). Gerekçe türü listesi (sehven, yanlış giriş, sakin itirazı, diğer) test
+  notundaki örneklerden; açıklama her türde zorunlu.
+- **B-IP-03 revizyon:** bir sürümün tek revizyonu olur (doğrusal zincir); `superseded` revize
+  edilmez. Revizyon mali yılı değiştirmez.
+- **B-GD-05:** giderde sözleşme seçilince tedarikçi sözleşmenin kartından gelir; karta bağlı
+  olmayan (eski, serbest metinli) sözleşmede tedarikçi serbesttir. `contracts.vendor_id` FK'si
+  mevcut satırlar için `NOT VALID` kuruldu (eski bağlanamayan değerler silinmedi).
+- **Kapsam dışı (karar bekliyor, kararlar 22.12.2026 §2):** B-IP-02 kalem listesi (#9),
+  B-GD-04 KDV (#7), A-FN-09 sayaç → aidat (#8).
+
+### Test notları — onay, iade, bölüm tahsilatı (#97, #100; 23.12.2026) — uygulanan varsayımlar
+
+- **C-21 bölüm bazında tek tahsilat — dağıtım sırası ürün kararı bekliyor** (test notları kararlar
+  listesi, 22.12.2026, madde 10: "tek ödeme malik ve oturan hesapları arasında hangi sırayla
+  dağıtılsın?"). Karar verilene kadar **sistem sıra uydurmaz**: `GET …/units/{id}/payment-preview`
+  bölümün açık hesaplarını, bakiyelerini ve açık borçlarını döner (dağıtım önerisi yok);
+  `POST …/units/{id}/payments` hesap başına tutarı **istemcinin açıkça verdiği** satırlarla tek
+  işlemde (tek `Idempotency-Key`, tek makbuz grubu `payments.receipt_group_id`) hesap başına
+  ayrı tahsilat yazar — her biri mevcut tahsilat kuralıyla (FIFO mahsup, cari alacak, kasaya giriş);
+  biri kurala takılırsa hiçbiri yazılmaz. Karar gelince (ör. "önce oturan", "en eski vade önce")
+  yalnız önizleme bir öneri dağıtımı üretir; kayıt ucu değişmez.
+- **A-FN-02/03 onaycısı olmayan talep:** talebi açan, adımın tek rol sahibiyse (ya da `count`
+  talebi açan çıkınca karşılanamıyorsa) talep açılmaz, 409 `no_eligible_approver` (`06` §2.22).
+  Eskalasyon rolü kendiliğinden kullanılmaz (K20: hedef ve süre kuralda; otomatik seçim yok).
+  Sıralı kuralda sonraki adımın rolü arada boşalırsa K33'teki gibi talep beklemede kalır, geri
+  çekilebilir.
+- **A-FN-04 iade:** hesapta aynı anda tek açık iade talebi (kısmi benzersiz dizin); bekleyen tutar
+  doğrudan iadede de kullanılabilir alacaktan düşer.
 
 ## PRD ile repo dokümanları arasındaki çelişkiler
 
@@ -183,3 +236,74 @@ Bunlar karar değil, **hata**. Yeni backend'de doğru kural uygulanır; referans
 - **K8 — acil durum yoklaması (27.10.2026):** Saklama süresi site ayarı, doküman varsayılanı 30 gün (`emergency_settings.retention_days`). Doküman süreyi "[AÇIK — avukat teyidine bağlı]" diye işaretlediği için otomatik silme (`auto_purge`) **kapalı başlar**; gece işi `run-emergency-purge` yalnız açık sitelerde siler (özet kalır). Hukuk teyidi gelince varsayılan açılabilir.
 - **K5 ile bağlı (P16c):** Okuma onayı SMS yedeği ve acil durum push/SMS'i dış kanal gerektirir. SMS yedeği `services/outbound.send_sms` arayüzünden geçer (P16c `register_sms_sender` ile bağlanacak; şimdilik gönderilmez, kişi sayısı kayda geçer). Acil durum `notify(..., category=urgent)` ile yazılır; P16c teslim katmanı aynı çağrıdan push + SMS üretecek. Sessiz saatler P16c'nin `communication-settings` ayarından okunacak (şimdilik doküman varsayılanı 22:00–08:00, `services/announcements.quiet_hours`).
 - **Açık:** okuma raporunun zaman damgalı PDF'i ve belge arşivine kaydı (S-04) yapılmadı — ekran yazdır/PDF veriyor; ticari ileti / İYS süzgeci; duyuru onay kuralı; hane üyesi onayı (hane üyeleri teslim almadığı için listede yok); QR/NFC ve çevrimdışı yoklama (mobil); acil bilgi kartında dil varyantı.
+
+## Site yaşam döngüsü ve kasa/banka düzenleme (backend #94, #95 — 23.12.2026)
+
+Kaynak: test notları (A 18.11, C 17.11; kararlar 22.12.2026). Uygulanan muhafazakâr varsayımlar:
+
+- **Pasife alma koşulları — karar #4 (A-ST-04) bekleniyor; varsayılan engelleyici.** Platform
+  yöneticisi ön kontrolü (`GET /platform/sites/{id}/deactivation-check`) görür: açık borçlu ve
+  alacaklı (avanslı) cari hesap, bakiyesi sıfır olmayan kasa/banka hesabı, ödenmemiş gider,
+  kesinleşmemiş tahakkuk taslağı, bekleyen onay, açık talep, bekleyen kayıt başvurusu — **yalnız
+  sayılar** (`05` §5). Bunlardan biri bile varsa pasife alma 409 `deactivation_blocked`; "üst
+  yönetici onayı", "kapanış mutabakatı" gibi akışlar kurulmadı (karar bekliyor). Pasif sitede
+  **veri silinmez**: okuma açık, yazma 403 `site_inactive`, finans gece işleri (otomatik
+  tahakkuk, gecikme tazminatı, tekrarlayan gider) çalışmaz, davet ve herkese açık kayıt
+  bağlantısı kapanır; KVKK saklama/anonimleştirme işleri **çalışmaya devam eder** (yasal yükümlülük).
+  Site `POST …/activate` ile geri aktife alınır. Karar gelince engelleyici/uyarı ayrımı
+  `domain/site_lifecycle.DEACTIVATION_CHECKS` üzerinden değiştirilir.
+- **Site silme (A-ST-01 / C-23) — yumuşak silme.** `04` §8 (finansal kayıt silinmez) ve `09` §5
+  (finansal kayıtlar yasal süre saklanır) kurulumdaki sitede bile tahakkuk/tahsilat olabildiği
+  için (Lale Evleri testinde 315 ₺ tahsilat vardı) fiziksel silmeyle çelişir. Bu yüzden silme
+  yalnız **hiç canlıya alınmamış** sitede, platform yöneticisince, adres eki yeniden yazılarak
+  yapılır ve satırları silmez: `sites.deleted_at` dolar, site her listeden/erişimden düşer, ad ve
+  adres eki yeniden kullanılabilsin diye `slug`/`name_key` değişir (asılları denetim kaydında).
+  Kalıcı temizlik (saklama süresi dolunca) K8 saklama politikasına bağlı — açık.
+- **Kasa hesabı IBAN kuralı:** `04` §10.1'deki "TR + 16–34 karakter" kuralı site açılışındaki
+  TR + 26 karakter + mod-97 kuralıyla birleştirildi (C-01). Eski kayıtlar yeniden doğrulanmaz.
+- **Kasa hesabını kapatma** bakiye sıfırken yapılır (kapalı hesap toplama girmez, para ekrandan
+  kaybolmasın). Dokümanda kural yoktu; muhafazakâr varsayım.
+- **Sakin ödeme bilgisi** sitenin banka hesabından beslenir (`04` §10.1a): ayrı "ödeme hesabı"
+  seçimi yok — birden çok IBAN'lı banka hesabında site IBAN'ı ilk bağlandığı hesabı izler. Ayrı
+  seçim gerekirse ürün kararı.
+- **Kurulumda geçmiş tarihli arsa payı (C-09):** kurulumdaki sitede ölçü/arsa payı yürürlüğü
+  geçmişe girilebilir; tek sınır kapanmış (kapanıştaki/kilitli) son dönem. Geçmiş tahakkuklar
+  değişmez (kayıtlı tutarlar). Canlı sitede mevcut kural sürer.
+- **Açılışta yönetici ataması (C-16):** Kullanıcılar ekranındaki akışın aynısı (yeni e-posta →
+  davet, kayıtlı → rol); platform yöneticisi siteye üye olmaz. Açılışta Excel aktarımını kimin
+  yapacağı karar #3 (A-ST-03) bekliyor — bu pakette yapılmadı.
+
+## Sakin geçmişi ve platform ekibi/müşteri yönetimi (backend #101, #102 — 23.12.2026)
+
+Uygulanan muhafazakâr varsayımlar (ürün teyidi bekliyor):
+
+- **Platform rolleri (B-MF-02):** sabit liste — Yönetici (`admin`), Destek (`support`), Yazılım
+  geliştirici (`developer`), Muhasebe (`accounting`), Satış (`sales`); izinleri `05` §5a. Rol
+  tanımı kodda (`domain/platform_team.py`); platformda özel rol yok. `platform_role` boşsa yönetici
+  sayılır (eski kayıtlar ve testler); göç mevcut üyeleri `admin` yapar.
+- **Destek bileti türü (A-DS-01):** `software` (yazılım geliştirme: hata/yeni özellik), `process`
+  (süreç desteği: kullanım, iş akışı), `other`. Varsayılan `process` — eski biletler ve türü
+  göndermeyen istemciler süreç desteği sayılır.
+- **Atama (B-MF-03):** destek personeli sitelere atanır; yalnız atandığı sitelerin ve kendisine
+  atanmış biletleri görür. Yeni bilet o siteye atanmış, bilet türüne bakan etkin ilk (en eski
+  atanan) personele kendiliğinden düşer; kimse yoksa atanmamış kalır ve **ilk yanıtlayan
+  üstlenir**. Yönetici elle atar/değiştirir. Geliştirici bütün sitelerde yalnız `software`
+  biletlerini görür.
+- **Sözleşme tarihleri (B-PY-06):** site başına tutulur (müşteri tek sözleşmeyle birden çok site
+  açabildiği için en ince düzey); müşteri ayrıntısında siteler listelenir. "Bitişe yaklaşan"
+  eşiği istek parametresi, varsayılan 30 gün (en çok 365). Süre bitince kullanım **durmaz**
+  (plan tavanı kuralıyla aynı: uyarı).
+- **Görüşme kaydı (B-PY-03):** müşteri (yönetim şirketi) başına; bağımsız site (şirketsiz) için
+  görüşme yok. Kayıt düzenlenmez/silinmez; takvim müşterinin **en son** görüşmesindeki sonraki
+  görüşme tarihini gösterir.
+- **Destek seviyesi (A-PY-04):** plan tanımında `support_tier` zaten vardı (göç 0039); plan
+  çıktısına `support_tier` + `support_tier_label` eklendi. Seed: Başlangıç mesai içi, Standart ve
+  Pro kritik konularda 7/24, Yönetim Şirketi tam 7/24 (Ürün Dokümanı 3.2).
+- **Site düzenleme (`PATCH /platform/sites/{id}`)** şimdilik yalnız `platform.admin`: site yaşam
+  döngüsü ayrı pakette; o paket birleşince `platform.customers.manage`'e açılabilir.
+- **Sakin geçişleri (A-SK-01):** yalnız bölüme bağlanabilen kayıtlar (kayıtlı araç / misafir
+  plakası eşleşmesi) görünür; bilinmeyen plaka hiçbir sakine gösterilmez. Görevli adı ve serbest
+  metin ayrıntı sakine dönmez (başka kişinin bilgisi sızmasın).
+- **Kapsam dışı — ürün kararı #11 bekliyor:** B-PY-04 (paket/fiyat/indirim/ek paket), B-PY-05
+  (ücretsiz paket/demo süresi), B-MF-01 (platform şirketinin gelir-gider kaydı). Fiyat ve
+  faturalama modeli belirlenmeden veri modeli kurulmadı.

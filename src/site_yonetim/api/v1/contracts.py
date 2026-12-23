@@ -37,8 +37,12 @@ Manager = Annotated[SiteContext, Depends(require_permission(Permission.CONTRACTS
 LIST_MAX = 500
 
 
+VENDOR_ID = "tedarikçi kartı (B-GD-05); verilirse `vendor` kartın adı olur"
+
+
 class ContractIn(BaseModel):
     vendor: str | None = Field(default=None, max_length=400)
+    vendor_id: uuid.UUID | None = Field(default=None, description=VENDOR_ID)
     subject: str | None = Field(default=None, max_length=600)
     category: str | None = Field(default=None, max_length=30)
     start_date: dt.date | None = None
@@ -52,6 +56,9 @@ class ContractIn(BaseModel):
 
 class ContractPatch(BaseModel):
     vendor: str | None = Field(default=None, max_length=400)
+    vendor_id: uuid.UUID | None = Field(
+        default=None, description=VENDOR_ID + "; null → bağı kaldır"
+    )
     subject: str | None = Field(default=None, max_length=600)
     category: str | None = Field(default=None, max_length=30)
     start_date: dt.date | None = None
@@ -67,6 +74,7 @@ class ContractPatch(BaseModel):
 class ContractOut(BaseModel):
     id: uuid.UUID
     vendor: str
+    vendor_id: uuid.UUID | None = Field(default=None, description="tedarikçi kartı")
     subject: str
     category: ContractCategory
     start_date: dt.date
@@ -98,6 +106,7 @@ class ContractOut(BaseModel):
         return cls(
             id=item.id,
             vendor=item.vendor,
+            vendor_id=item.vendor_id,
             subject=item.subject,
             category=ContractCategory(item.category),
             start_date=item.start_date,
@@ -146,8 +155,9 @@ async def list_contracts(
     ctx: Reader,
     today: TodayDep,
     archived: Annotated[bool, Query(description="true → arşiv")] = False,
+    vendor_id: Annotated[uuid.UUID | None, Query(description="tedarikçi kartına bağlı")] = None,
 ) -> list[ContractOut]:
-    rows = list(await ctx.session.scalars(svc.list_query(archived).limit(LIST_MAX)))
+    rows = list(await ctx.session.scalars(svc.list_query(archived, vendor_id).limit(LIST_MAX)))
     current = await svc.current_amounts(ctx.session, [c.id for c in rows], today)
     return [ContractOut.of(c, today, current.get(c.id)) for c in rows]
 

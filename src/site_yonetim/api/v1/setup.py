@@ -5,6 +5,7 @@ canlıya alma zorunlu maddeler tamamsa yapılır, geri alınmaz ve denetim kayd�
 """
 
 import datetime as dt
+import uuid
 from http import HTTPStatus
 from typing import Annotated, Literal
 
@@ -23,6 +24,18 @@ router = APIRouter(prefix="/sites/{slug}/setup", tags=["kurulum"])
 ModulesManage = Annotated[SiteContext, Depends(require_permission(Permission.MODULES_MANAGE))]
 
 
+class SetupUnitOut(BaseModel):
+    id: uuid.UUID
+    display_name: str
+    issue: Literal[
+        "no_owner", "shares_incomplete", "land_share_missing", "land_share_denominator"
+    ] = Field(
+        description="no_owner: malik yok · shares_incomplete: hisse toplamı %100 değil · "
+        "land_share_missing: arsa payı yok · land_share_denominator: payda sitedeki en sık "
+        "paydadan farklı"
+    )
+
+
 class SetupChecklistItemOut(BaseModel):
     key: str
     label: str
@@ -30,6 +43,11 @@ class SetupChecklistItemOut(BaseModel):
     detail: str
     link: str | None = Field(description="ilgili ekran: `/s/{slug}/{link}`")
     required: bool
+    units: list[SetupUnitOut] = Field(
+        default_factory=list,
+        description="A-ST-02: maddeyi bozan bölümler (owners, shares, land_share; ilk 100) — "
+        "bölüm kartına `/s/{slug}/daireler/{id}`",
+    )
 
 
 class SetupOut(BaseModel):
@@ -56,6 +74,10 @@ async def _out(ctx: SiteContext, today: dt.date) -> SetupOut:
             SetupChecklistItemOut(
                 key=i.key, label=i.label, ok=i.ok, detail=i.detail, link=i.link,
                 required=i.required,
+                units=[
+                    SetupUnitOut(id=u.id, display_name=u.display_name, issue=u.issue)  # type: ignore[arg-type]
+                    for u in i.units
+                ],
             )
             for i in items
         ],

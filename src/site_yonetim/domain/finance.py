@@ -66,6 +66,16 @@ class BudgetStatus(StrEnum):
     NOTIFIED = "notified"  # tebliğ edildi — 7 gün itiraz süresi
     FINALIZED = "finalized"  # kesinleşti — değiştirilemez (İİK m.68 belgesi)
     SUPERSEDED = "superseded"  # yenisi kesinleşti
+    REJECTED = "rejected"  # reddedildi (B-IP-04) — gerekçe zorunlu; revize edilebilir
+
+
+class BudgetRejectReason(StrEnum):
+    """İşletme projesi red gerekçesi (B-IP-04, test notları 08.12.2026)."""
+
+    MISTAKE = "mistake"  # sehven açıldı
+    WRONG_ENTRY = "wrong_entry"  # yanlış giriş (tutar, kalem, dağıtım)
+    RESIDENT_OBJECTION = "resident_objection"  # sakin itirazı (KMK m.37 itiraz süresi)
+    OTHER = "other"
 
 
 class Frequency(StrEnum):

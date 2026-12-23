@@ -172,14 +172,40 @@ class VendorIn(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
 
 
+class VendorCategoryOut(BaseModel):
+    name: str
+    count: int = Field(description="bu kategorideki tedarikçi sayısı")
+
+
+@router.get("/vendors/categories", summary="Tedarikçi kategorileri (süzgeç için)")
+async def vendor_categories(ctx: ExpensesRead) -> list[VendorCategoryOut]:
+    """B-GD-03: kategori serbest metin; harf duyarsız birleştirilmiş liste (ada göre)."""
+    return [
+        VendorCategoryOut(name=c.name, count=c.count)
+        for c in await svc.vendor_categories(ctx.session)
+    ]
+
+
 @router.get("/vendors", summary="Tedarikçiler (unvana göre; sayfalı)")
 async def list_vendors(
     ctx: ExpensesRead,
     paging: Paging,
-    q: Annotated[str | None, Query(max_length=100, description="unvan ya da vergi no")] = None,
+    q: Annotated[
+        str | None,
+        Query(
+            max_length=100,
+            description="unvan ya da vergi no; Türkçe harf duyarsız, adı bununla başlayan önce",
+        ),
+    ] = None,
     vendor_status: Annotated[VendorStatus | None, Query(alias="status")] = None,
+    category: Annotated[
+        str | None, Query(max_length=100, description="kategori (harf duyarsız tam eşleşme)")
+    ] = None,
 ) -> Page[VendorOut]:
-    query = svc.vendors_query(q, vendor_status)
+    categories = None
+    if category and category.strip():
+        categories = await svc.matching_categories(ctx.session, category)
+    query = svc.vendors_query(q, vendor_status, categories)
     total = await ctx.session.scalar(select(func.count()).select_from(query.subquery())) or 0
     rows = list(await ctx.session.scalars(query.offset(paging.offset).limit(paging.page_size)))
     stats = await svc.vendor_stats(ctx.session, [v.id for v in rows])

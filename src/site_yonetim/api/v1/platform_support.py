@@ -1,5 +1,12 @@
 """Platform destek — platform konsolu ve bilgi bankası (Yazılım Dokümanı PYN-04, PYN-06;
-servis istekleri 82–84). **Platform uçları yalnız platform yöneticisine; başkası 404.**
+servis istekleri 82–84). **Platform uçları yalnız platform ekibine; başkası 404.** Ekip içinde
+rolün izni (`platform.support.tickets`, `platform.support.assign`, `platform.knowledge.manage`)
+yoksa 403.
+
+- Bilet görünürlüğü (A-DS-01, B-MF-03): rol bilet türüyle sınırlanabilir (yazılım ekibi yalnız
+  yazılım biletleri); bütün siteleri görmeyen destek personeli yalnız atandığı sitelerin ve
+  kendisine atanmış biletleri görür, yalnız o sitelere destek oturumu ister. `summary` de aynı
+  görünürlükle sayılır.
 
 - Biletler ve destek oturumları kiracı verisidir: liste bilinçli `all_sites_scope()` ile okunur;
   bir siteye yazarken o sitenin kapsamında yeni oturum açılır.
@@ -18,7 +25,14 @@ from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import case, func, or_, select
 
-from site_yonetim.api.deps import CurrentUserDep, FactoryDep, NowDep, PlatformAdminDep, SessionDep
+from site_yonetim.api.deps import (
+    CurrentUserDep,
+    FactoryDep,
+    NowDep,
+    PlatformActor,
+    SessionDep,
+    require_platform,
+)
 from site_yonetim.api.schemas import MAX_PAGE_SIZE, Page, PageParams, Written
 from site_yonetim.api.v1.support import (
     SupportSessionOut,
@@ -30,8 +44,9 @@ from site_yonetim.api.v1.support import (
     session_out,
     ticket_out,
 )
-from site_yonetim.core.errors import ApiError, NotFoundError
+from site_yonetim.core.errors import ApiError, ForbiddenError, NotFoundError
 from site_yonetim.db.tenancy import all_sites_scope
+from site_yonetim.domain.platform_team import PlatformPermission
 from site_yonetim.domain.support import (
     ARTICLE_BODY_MAX,
     ARTICLE_BODY_MIN,
@@ -43,16 +58,30 @@ from site_yonetim.domain.support import (
     SESSION_HOURS_MAX,
     SESSION_HOURS_MIN,
     ArticleAudience,
+    TicketKind,
     TicketStatus,
     clean_screens,
 )
 from site_yonetim.models import KnowledgeArticle, Site, SupportSession, SupportTicket, User
+from site_yonetim.services import platform_team as team_svc
 from site_yonetim.services import support as svc
 from site_yonetim.services.sites import find_site_by_slug
 
 router = APIRouter(prefix="/platform", tags=["platform destek"])
 knowledge_router = APIRouter(prefix="/knowledge-articles", tags=["bilgi bankası"])
 Paging = Annotated[PageParams, Depends()]
+TicketDesk = Annotated[PlatformActor, Depends(require_platform(PlatformPermission.SUPPORT_TICKETS))]
+Assigner = Annotated[PlatformActor, Depends(require_platform(PlatformPermission.SUPPORT_ASSIGN))]
+KnowledgeEditor = Annotated[
+    PlatformActor, Depends(require_platform(PlatformPermission.KNOWLEDGE_MANAGE))
+]
+
+
+async def _my_sites(session: SessionDep, actor: PlatformActor) -> set[uuid.UUID]:
+    """Bütün siteleri görmeyen destek personelinin atandığı siteler (`all_sites_scope` içinde)."""
+    if not actor.role.site_scoped:
+        return set()
+    return await team_svc.assigned_site_ids(session, actor.user.id)
 
 
 # --- Biletler (82) -----------------------------------------------------------------
@@ -69,18 +98,28 @@ _PRIORITY_ORDER = case(
 
 @router.get("/support-tickets", summary="Tüm tesislerin destek biletleri")
 async def platform_tickets(
-    _: PlatformAdminDep,
+    actor: TicketDesk,
     session: SessionDep,
     paging: Paging,
     now: NowDep,
     status_: Annotated[TicketStatus | None, Query(alias="status")] = None,
+    kind: Annotated[TicketKind | None, Query(description="tür süzgeci (A-DS-01)")] = None,
+    mine: Annotated[bool, Query(description="true: yalnız bana atanmış biletler")] = False,
 ) -> SupportTicketPage:
-    """Öncelik (kritik önce), sonra en yeni. SLA aşımı yanıtta hesaplanır; `summary` tüm
-    tesislerin açık biletlerini veritabanında sayar (sayfa ve süzgeçten bağımsız)."""
+    """Öncelik (kritik önce), sonra en yeni. SLA aşımı yanıtta hesaplanır; `summary` görülebilen
+    bütün açık biletleri veritabanında sayar (sayfa ve süzgeçten bağımsız)."""
     query = select(SupportTicket, Site).join(Site, Site.id == SupportTicket.site_id)
     if status_ is not None:
         query = query.where(SupportTicket.status == status_.value)
+    if kind is not None:
+        query = query.where(SupportTicket.kind == kind.value)
+    if mine:
+        query = query.where(SupportTicket.assigned_to_id == actor.user.id)
     with all_sites_scope():
+        visible = team_svc.ticket_visibility(
+            actor.role, actor.user.id, await _my_sites(session, actor)
+        )
+        query = query.where(*visible)
         total = await session.scalar(select(func.count()).select_from(query.subquery()))
         rows = (
             await session.execute(
@@ -90,7 +129,7 @@ async def platform_tickets(
             )
         ).all()
         messages = await svc.messages_of(session, [t.id for t, _ in rows])
-        summary = await svc.sla_summary(session, now)
+        summary = await svc.sla_summary(session, now, visible)
     return SupportTicketPage(
         items=[ticket_out(t, s, messages[t.id], now) for t, s in rows],
         page=paging.page,
@@ -100,28 +139,33 @@ async def platform_tickets(
     )
 
 
-async def _ticket_site(session: SessionDep, ticket_id: uuid.UUID) -> Site:
+async def _ticket_site(session: SessionDep, actor: PlatformActor, ticket_id: uuid.UUID) -> Site:
+    """Biletin sitesi; görünürlüğü dışındaki bilet "yok"tur (404)."""
     with all_sites_scope():
-        site = await session.scalar(
-            select(Site)
-            .join(SupportTicket, SupportTicket.site_id == Site.id)
-            .where(SupportTicket.id == ticket_id)
-        )
-    if site is None:
+        row = (
+            await session.execute(
+                select(SupportTicket, Site)
+                .join(Site, Site.id == SupportTicket.site_id)
+                .where(SupportTicket.id == ticket_id)
+            )
+        ).first()
+        sites = await _my_sites(session, actor)
+    if row is None or not team_svc.can_see_ticket(actor.role, actor.user.id, sites, row[0]):
         raise NotFoundError("Bilet bulunamadı.")
-    return site
+    return row[1]
 
 
 @router.post("/support-tickets/{ticket_id}/messages", summary="Bileti yanıtla (durumla)")
 async def reply_ticket(
     ticket_id: uuid.UUID,
     body: SupportReplyIn,
-    current: PlatformAdminDep,
+    actor: TicketDesk,
     session: SessionDep,
     factory: FactoryDep,
     now: NowDep,
 ) -> Written[SupportTicketOut]:
-    site = await _ticket_site(session, ticket_id)
+    current = actor.current
+    site = await _ticket_site(session, actor, ticket_id)
     async with svc.in_site(factory, site.id) as site_session:
         ticket = await svc.get_ticket(site_session, ticket_id)
         if ticket is None:  # pragma: no cover - az önce bulundu
@@ -143,6 +187,51 @@ async def reply_ticket(
         out = ticket_out(ticket, site, messages[ticket.id], now)
         await site_session.commit()
     return Written(data=out, message="Yanıt gönderildi.")
+
+
+class TicketAssignIn(BaseModel):
+    user_id: uuid.UUID | None = Field(description="boş: atamayı kaldır")
+
+
+@router.post("/support-tickets/{ticket_id}/assign", summary="Bileti destek personeline ata")
+async def assign_ticket(
+    ticket_id: uuid.UUID,
+    body: TicketAssignIn,
+    actor: Assigner,
+    session: SessionDep,
+    factory: FactoryDep,
+    now: NowDep,
+) -> Written[SupportTicketOut]:
+    """Kişi etkin ekip üyesi olmalı, bilet türüne bakmalı ve (bütün siteleri görmüyorsa) bu
+    siteye atanmış olmalı; değilse 422 `fields.user_id` (B-MF-03)."""
+    site = await _ticket_site(session, actor, ticket_id)
+    async with svc.in_site(factory, site.id) as site_session:
+        ticket = await svc.get_ticket(site_session, ticket_id)
+        if ticket is None:  # pragma: no cover - az önce bulundu
+            raise NotFoundError("Bilet bulunamadı.")
+        assignee = None
+        if body.user_id is not None:
+            with all_sites_scope():
+                try:
+                    assignee = await team_svc.check_assignee(session, body.user_id, ticket)
+                except team_svc.TeamRuleError as exc:
+                    raise ApiError(
+                        HTTPStatus.UNPROCESSABLE_ENTITY, "validation_error", exc.message,
+                        {"user_id": exc.message},
+                    ) from exc  # fmt: skip
+        ticket.assigned_to_id = assignee.id if assignee else None
+        ticket.assigned_to_name = assignee.full_name if assignee else None
+        await site_session.flush()
+        messages = await svc.messages_of(site_session, [ticket.id])
+        out = ticket_out(ticket, site, messages[ticket.id], now)
+        await site_session.commit()
+    number = out.number
+    message = (
+        f"{number} {assignee.full_name} kişisine atandı."
+        if assignee
+        else f"{number} biletinin ataması kaldırıldı."
+    )
+    return Written(data=out, message=message)
 
 
 # --- Destek oturumu (84) -------------------------------------------------------------
@@ -167,17 +256,24 @@ class SupportSessionIn(BaseModel):
 )
 async def request_session(
     body: SupportSessionIn,
-    current: PlatformAdminDep,
+    actor: TicketDesk,
     session: SessionDep,
     factory: FactoryDep,
     now: NowDep,
 ) -> Written[SupportSessionOut]:
+    """Bütün siteleri görmeyen destek personeli yalnız atandığı siteye oturum ister (403)."""
+    current = actor.current
     site = await find_site_by_slug(session, body.site_slug)
     if site is None:
         message = "Tesis bulunamadı."
         raise ApiError(
             HTTPStatus.UNPROCESSABLE_ENTITY, "validation_error", message, {"site_slug": message}
         )
+    if actor.role.site_scoped:
+        with all_sites_scope():
+            sites = await _my_sites(session, actor)
+        if site.id not in sites:
+            raise ForbiddenError("Bu tesis size atanmamış; destek oturumu isteyemezsiniz.")
     async with svc.in_site(factory, site.id) as site_session:
         try:
             row = await svc.request_session(
@@ -198,14 +294,26 @@ async def request_session(
 
 @router.get("/support-sessions", summary="Destek oturumları (tüm tesisler)")
 async def platform_sessions(
-    _: PlatformAdminDep, session: SessionDep, paging: Paging, now: NowDep
+    actor: TicketDesk, session: SessionDep, paging: Paging, now: NowDep
 ) -> Page[SupportSessionOut]:
+    """Bütün siteleri görmeyen destek personeli yalnız atandığı sitelerin ve kendi istediği
+    oturumları görür."""
     with all_sites_scope():
-        total = await session.scalar(select(func.count(SupportSession.id)))
+        where = []
+        if actor.role.site_scoped:
+            sites = await _my_sites(session, actor)
+            where.append(
+                or_(
+                    SupportSession.site_id.in_(sorted(sites)),
+                    SupportSession.requested_by_id == actor.user.id,
+                )
+            )
+        total = await session.scalar(select(func.count(SupportSession.id)).where(*where))
         rows = (
             await session.execute(
                 select(SupportSession, Site)
                 .join(Site, Site.id == SupportSession.site_id)
+                .where(*where)
                 .order_by(SupportSession.created_at.desc(), SupportSession.id.desc())
                 .offset(paging.offset)
                 .limit(paging.page_size)
@@ -367,8 +475,9 @@ async def article_feedback(
 
 @router.post("/knowledge-articles", status_code=status.HTTP_201_CREATED, summary="Makale yayınla")
 async def create_article(
-    body: KnowledgeArticleIn, current: PlatformAdminDep, session: SessionDep
+    body: KnowledgeArticleIn, editor: KnowledgeEditor, session: SessionDep
 ) -> Written[KnowledgeArticleOut]:
+    current = editor.current
     article = KnowledgeArticle(
         title=body.title,
         body=body.body,
@@ -388,9 +497,10 @@ async def create_article(
 async def update_article(
     article_id: uuid.UUID,
     body: KnowledgeArticlePatch,
-    current: PlatformAdminDep,
+    editor: KnowledgeEditor,
     session: SessionDep,
 ) -> Written[KnowledgeArticleOut]:
+    current = editor.current
     article = await session.get(KnowledgeArticle, article_id, with_for_update=True)
     if article is None:
         raise NotFoundError("Makale bulunamadı.")
@@ -413,7 +523,7 @@ async def update_article(
 
 @router.get("/knowledge-articles", summary="Bilgi bankası yönetimi (yayında ya da arşivde)")
 async def platform_articles(
-    _: PlatformAdminDep,
+    _: KnowledgeEditor,
     session: SessionDep,
     q: Annotated[str | None, Query(max_length=100)] = None,
     audience: ArticleAudience | None = None,
@@ -452,9 +562,9 @@ async def _set_archived(
     "/knowledge-articles/{article_id}/archive", summary="Makaleyi yayından kaldır (silme yok)"
 )
 async def archive_article(
-    article_id: uuid.UUID, current: PlatformAdminDep, session: SessionDep, now: NowDep
+    article_id: uuid.UUID, editor: KnowledgeEditor, session: SessionDep, now: NowDep
 ) -> Written[KnowledgeArticleOut]:
-    out = await _set_archived(session, current.user, article_id, now)
+    out = await _set_archived(session, editor.user, article_id, now)
     await session.commit()
     return Written(
         data=out,
@@ -466,8 +576,8 @@ async def archive_article(
     "/knowledge-articles/{article_id}/restore", summary="Arşivdeki makaleyi yeniden yayınla"
 )
 async def restore_article(
-    article_id: uuid.UUID, current: PlatformAdminDep, session: SessionDep
+    article_id: uuid.UUID, editor: KnowledgeEditor, session: SessionDep
 ) -> Written[KnowledgeArticleOut]:
-    out = await _set_archived(session, current.user, article_id, None)
+    out = await _set_archived(session, editor.user, article_id, None)
     await session.commit()
     return Written(data=out, message="Makale yeniden yayınlandı.")

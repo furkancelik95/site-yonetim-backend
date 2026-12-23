@@ -36,6 +36,9 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.add_column("requests", sa.Column("channel", sa.Text(), nullable=True))
+    # `requests` FORCE ROW LEVEL SECURITY: tablo sahibi de politikaya tabi. Bu ayar olmadan
+    # UPDATE hiçbir satırı görmez ve dolu veritabanında NOT NULL adımı kırılır (demo, 23.12.2026).
+    op.execute("SELECT set_config('app.all_sites', 'on', true)")
     op.execute(
         "UPDATE requests SET channel = CASE WHEN reported_by_person_id IS NULL "
         "THEN 'staff' ELSE 'resident' END"

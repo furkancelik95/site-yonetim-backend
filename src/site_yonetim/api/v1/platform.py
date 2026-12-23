@@ -1,22 +1,45 @@
-"""Platform uçları — docs/06 §2.2. **Yalnız platform yöneticisi; başkası 404.**
+"""Platform uçları — docs/06 §2.2. **Yalnız platform ekibi; başkası 404.** Ekip içinde rolün
+izni yoksa 403 (B-MF-02): özet ve planlar `platform.overview.read`, müşteri/site açma, plan
+değişikliği `platform.customers.manage`; ayrı izne bağlanmamış işler `platform.admin`.
 
-Platform yöneticisi müşterilerin borç/sakin verisini görmez; burada yalnız müşteri, site ve
-plan yönetimi vardır (docs/05 §5).
+Platform ekibi müşterilerin borç/sakin verisini görmez; burada yalnız müşteri, site ve plan
+yönetimi vardır (docs/05 §5).
 """
 
+import datetime as dt
 import uuid
 from http import HTTPStatus
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import ColumnElement, func, select
 
-from site_yonetim.api.deps import FactoryDep, PlatformAdminDep, SessionDep
+from site_yonetim.api.deps import (
+    ChannelsDep,
+    FactoryDep,
+    NowDep,
+    PlatformActor,
+    PlatformAdminDep,
+    SessionDep,
+    SettingsDep,
+    require_platform,
+)
 from site_yonetim.api.schemas import Page, PageParams, Written
+from site_yonetim.api.v1.members import MemberInvitationOut, _invitation, _inviter
 from site_yonetim.core.errors import ApiError, NotFoundError
 from site_yonetim.db.tenancy import site_scope
-from site_yonetim.domain.modules import ORGANIZATION_PLAN_MODULE, PlanScope, plan_scope
+from site_yonetim.domain.access import Permission
+from site_yonetim.domain.members import FormFieldError
+from site_yonetim.domain.modules import ORGANIZATION_PLAN_MODULE, ModuleKey, PlanScope, plan_scope
+from site_yonetim.domain.platform_team import PlatformPermission
+from site_yonetim.domain.roles import RoleRuleError
+from site_yonetim.domain.site_lifecycle import (
+    SiteLifecycleError,
+    can_delete,
+    check_opening_modules,
+)
+from site_yonetim.domain.support import SUPPORT_TIER_LABELS, SupportTier
 from site_yonetim.domain.text import tr_lower
 from site_yonetim.domain.validation import (
     normalize_email_address,
@@ -25,7 +48,9 @@ from site_yonetim.domain.validation import (
 )
 from site_yonetim.models import Organization, Plan, PropertyKind, Site
 from site_yonetim.models.platform import site_name_key
+from site_yonetim.services import members as members_svc
 from site_yonetim.services import portfolio
+from site_yonetim.services import site_lifecycle as lifecycle_svc
 from site_yonetim.services.platform import PlatformRuleError, create_customer, require_plan
 from site_yonetim.services.provisioning import (
     SITE_NAME_MAX,
@@ -36,6 +61,12 @@ from site_yonetim.services.provisioning import (
 from site_yonetim.services.sites import available_modules
 
 router = APIRouter(prefix="/platform", tags=["platform"])
+OverviewReader = Annotated[
+    PlatformActor, Depends(require_platform(PlatformPermission.OVERVIEW_READ))
+]
+CustomerManager = Annotated[
+    PlatformActor, Depends(require_platform(PlatformPermission.CUSTOMERS_MANAGE))
+]
 
 
 def _rule_error(exc: PlatformRuleError | ProvisioningError) -> ApiError:
@@ -57,6 +88,16 @@ class SiteUsageOut(BaseModel):
     units: int
     max_units: int | None
     over_cap: bool = Field(description="bölüm sayısı plan tavanını aşmış")
+    # Düzenle formu dolu açılsın (A-ST-01 / C-23) ve yaşam döngüsü (backend #95)
+    property_kind: str
+    address: str | None
+    city: str | None
+    district: str | None
+    lifecycle_status: Literal["setup", "live"]
+    went_live_at: dt.datetime | None
+    is_active: bool = Field(description="false: pasif site (yazma kapalı, veri yerinde)")
+    deactivated_at: dt.datetime | None
+    can_delete: bool = Field(description="yalnız kurulumdaki, hiç canlıya alınmamış site silinir")
 
 
 class CustomerUsageOut(BaseModel):
@@ -77,21 +118,33 @@ class OverviewOut(BaseModel):
 
 
 def _site_usage(u: portfolio.SiteUsage) -> SiteUsageOut:
+    site = u.site
     return SiteUsageOut(
-        id=u.site.id,
-        name=u.site.name,
-        slug=u.site.slug,
+        id=site.id,
+        name=site.name,
+        slug=site.slug,
         organization_name=u.organization_name,
         plan_name=u.plan_name,
         units=u.units,
         max_units=u.max_units,
         over_cap=u.over_cap,
+        property_kind=site.property_kind,
+        address=site.address,
+        city=site.city,
+        district=site.district,
+        lifecycle_status=site.lifecycle_status,  # type: ignore[arg-type]
+        went_live_at=site.went_live_at,
+        is_active=site.deactivated_at is None,
+        deactivated_at=site.deactivated_at,
+        can_delete=can_delete(
+            lifecycle_status=site.lifecycle_status, went_live_at=site.went_live_at
+        ),
     )
 
 
 @router.get("/overview", summary="Platform özeti (yalnız kullanım ölçüsü)")
 async def overview(
-    _: PlatformAdminDep, factory: FactoryDep, params: Annotated[PageParams, Depends()]
+    _: OverviewReader, factory: FactoryDep, params: Annotated[PageParams, Depends()]
 ) -> OverviewOut:
     """Müşteri, site, bölüm sayıları ve tavanı aşan siteler. Borç ya da sakin verisi yok."""
     data = await portfolio.overview(factory)
@@ -138,6 +191,10 @@ class PlanOut(BaseModel):
         description="site: siteye atanır · organization: yönetim şirketi planı (portföy), "
         "siteye atanamaz"
     )
+    support_tier: SupportTier = Field(
+        description="destek seviyesi (A-PY-04): business_hours · critical_24_7 · full_24_7"
+    )
+    support_tier_label: str = Field(description='ör. "Kritik konularda 7/24 destek"')
 
 
 def _plan_filter(scope: PlanScope | None) -> list[ColumnElement[bool]]:
@@ -149,7 +206,7 @@ def _plan_filter(scope: PlanScope | None) -> list[ColumnElement[bool]]:
 
 @router.get("/plans", summary="Planlar")
 async def list_plans(
-    _: PlatformAdminDep,
+    _: OverviewReader,
     session: SessionDep,
     params: Annotated[PageParams, Depends()],
     scope: Annotated[
@@ -174,6 +231,8 @@ async def list_plans(
             max_storage_mb=p.max_storage_mb,
             scope=plan_scope(p.allowed_modules),
             allowed_modules=list(p.allowed_modules),
+            support_tier=SupportTier(p.support_tier),
+            support_tier_label=SUPPORT_TIER_LABELS[SupportTier(p.support_tier)],
         )
         for p in plans
     ]
@@ -225,7 +284,7 @@ class CustomerOut(BaseModel):
 
 @router.post("/customers", status_code=status.HTTP_201_CREATED, summary="Müşteri aç")
 async def create_customer_endpoint(
-    body: CustomerCreate, _: PlatformAdminDep, session: SessionDep, response: Response
+    body: CustomerCreate, _: CustomerManager, session: SessionDep, response: Response
 ) -> Written[CustomerOut]:
     try:
         created = await create_customer(
@@ -280,7 +339,7 @@ class CustomerSummaryOut(BaseModel):
 
 @router.patch("/customers/{organization_id}", summary="Müşteri adını düzenle")
 async def update_customer(
-    organization_id: uuid.UUID, body: CustomerPatch, _: PlatformAdminDep, session: SessionDep
+    organization_id: uuid.UUID, body: CustomerPatch, _: CustomerManager, session: SessionDep
 ) -> Written[CustomerSummaryOut]:
     org = await session.get(Organization, organization_id, with_for_update=True)
     if org is None:
@@ -297,6 +356,11 @@ async def update_customer(
 # --- Site ---------------------------------------------------------------------
 
 
+class SiteManagerIn(BaseModel):
+    full_name: str = Field(min_length=3, max_length=120)
+    email: str = Field(max_length=254)
+
+
 class SiteCreate(BaseModel):
     name: str = Field(min_length=3, max_length=120)
     slug: str | None = Field(default=None, max_length=60)
@@ -308,6 +372,16 @@ class SiteCreate(BaseModel):
     district: str | None = Field(default=None, max_length=80)
     iban: str | None = None
     bank_name: str | None = Field(default=None, max_length=120)
+    modules: list[ModuleKey] | None = Field(
+        default=None,
+        description="C-16: açık başlayacak modüller (diğerleri kapalı). Boş bırakılırsa plan "
+        "varsayılanı. Çekirdek `finance` her zaman açık; planda olmayan 422 `module_not_in_plan`",
+    )
+    manager: SiteManagerIn | None = Field(
+        default=None,
+        description="C-16: isteğe bağlı site yöneticisi. Yeni e-posta → kullanıcı + 72 saatlik "
+        "davet; kayıtlı e-posta → mevcut kullanıcıya Yönetici rolü",
+    )
 
     @field_validator("iban")
     @classmethod
@@ -329,6 +403,15 @@ class SiteOut(BaseModel):
     modules: list[str]
 
 
+class SiteManagerOut(BaseModel):
+    user_id: uuid.UUID
+    full_name: str
+    email: str
+    invitation: MemberInvitationOut | None = Field(
+        description="yeni kullanıcıya gönderilen davet; kayıtlı kullanıcıda null"
+    )
+
+
 class SiteCreatedOut(SiteOut):
     requested_slug: str | None = Field(
         description="istekte gönderilen adres eki (gönderilmediyse null; ad'dan üretildi)"
@@ -336,6 +419,9 @@ class SiteCreatedOut(SiteOut):
     slug_adjusted: bool = Field(
         description="gönderilen adres eki kurala göre düzeltildi (küçük harf, Türkçe harf "
         "eşleme, boşluk → tire); kullanılan ek `slug`"
+    )
+    manager: SiteManagerOut | None = Field(
+        default=None, description="açılışta atanan site yöneticisi (C-16)"
     )
 
 
@@ -377,14 +463,44 @@ async def _require_site_plan(session: SessionDep, plan_id: uuid.UUID) -> Plan:
     return plan
 
 
+def _opening_error(exc: SiteLifecycleError | FormFieldError) -> ApiError:
+    if isinstance(exc, FormFieldError):
+        fields = {f"manager.{k}": v for k, v in exc.fields.items()}
+        return ApiError(
+            HTTPStatus.UNPROCESSABLE_ENTITY, "validation_error", "Yönetici bilgilerini düzeltin.",
+            fields,
+        )  # fmt: skip
+    return ApiError(
+        HTTPStatus.UNPROCESSABLE_ENTITY,
+        exc.code,
+        exc.message,
+        {exc.field: exc.message} if exc.field else None,
+    )
+
+
 @router.post("/sites", status_code=status.HTTP_201_CREATED, summary="Site aç")
 async def create_site_endpoint(
-    body: SiteCreate, _: PlatformAdminDep, session: SessionDep
+    body: SiteCreate,
+    actor: CustomerManager,
+    session: SessionDep,
+    request: Request,
+    settings: SettingsDep,
+    channels: ChannelsDep,
+    now: NowDep,
+    response: Response,
 ) -> Written[SiteCreatedOut]:
     """Adres eki (`slug`) kurala göre düzeltilir (docs/04 §11); düzeltildiyse yanıtta
-    `slug_adjusted` ve mesajda kullanılan ek bildirilir."""
+    `slug_adjusted` ve mesajda kullanılan ek bildirilir. C-16: isteğe bağlı `modules` (plan
+    dışı modül açılamaz) ve `manager` (site yöneticisi daveti) aynı işlemde. Yetki:
+    `customers.manage` platform izni (B-MF-02)."""
+    current = actor.current
     try:
-        await _require_site_plan(session, body.plan_id)
+        plan = await _require_site_plan(session, body.plan_id)
+        enabled = (
+            check_opening_modules(body.modules, plan.allowed_modules)
+            if body.modules is not None
+            else None
+        )
         if (
             body.organization_id is not None
             and await session.get(Organization, body.organization_id) is None
@@ -408,25 +524,60 @@ async def create_site_endpoint(
         )
     except (PlatformRuleError, ProvisioningError) as exc:
         raise _rule_error(exc) from None
+    except SiteLifecycleError as exc:
+        raise _opening_error(exc) from None
+    manager_out: SiteManagerOut | None = None
+    with site_scope(site.id):
+        try:
+            if enabled is not None:
+                await lifecycle_svc.apply_opening_modules(session, site, enabled)
+            if body.manager is not None:
+                added = await lifecycle_svc.assign_opening_manager(
+                    session, site, full_name=body.manager.full_name, email=body.manager.email,
+                    actor=members_svc.Actor(
+                        current.user.id, current.user.full_name, frozenset(Permission)
+                    ),
+                    now=now, inviter=_inviter(request, settings, channels),
+                )  # fmt: skip
+                user = added.member.user
+                manager_out = SiteManagerOut(
+                    user_id=user.id, full_name=user.full_name, email=user.email or "",
+                    invitation=_invitation(settings, added.invitation)
+                    if added.invitation else None,
+                )  # fmt: skip
+        except FormFieldError as exc:
+            raise _opening_error(exc) from None
+        except (members_svc.MemberRuleError, RoleRuleError) as exc:
+            code = exc.status if isinstance(exc, RoleRuleError) else HTTPStatus.CONFLICT
+            raise ApiError(code, exc.code, exc.message) from None
     requested = body.slug.strip() if body.slug and body.slug.strip() else None
     adjusted = requested is not None and requested != site.slug
     out = SiteCreatedOut(
         **(await _site_out(session, site)).model_dump(),
         requested_slug=requested,
         slug_adjusted=adjusted,
+        manager=manager_out,
     )
     await session.commit()
+    if manager_out is not None:
+        response.headers["Cache-Control"] = "no-store"  # önizleme bağlantısı önbelleğe düşmesin
     slug_note = (
         f"Girdiğiniz adres eki '{requested}' kurala göre '{site.slug}' olarak düzeltildi. "
         if adjusted
         else f"Adres eki: '{site.slug}'. "
     )
+    manager_note = (
+        f"{manager_out.full_name} site yöneticisi olarak eklendi"
+        + ("; davet bağlantısı gönderildi. " if manager_out.invitation else ". ")
+        if manager_out
+        else ""
+    )
     return Written(
         data=out,
         message=(
-            f"{site_label(site.name)} kurulum durumunda açıldı. {slug_note}Sıradaki adım: daire "
-            "listesini Excel'den aktarın; kontrol listesi tamamlanınca site yöneticisi canlıya "
-            "alır."
+            f"{site_label(site.name)} kurulum durumunda açıldı. {slug_note}{manager_note}"
+            "Sıradaki adım: daire listesini Excel'den aktarın; kontrol listesi tamamlanınca site "
+            "yöneticisi canlıya alır."
         ),
     )
 
@@ -452,7 +603,7 @@ async def update_site(
     """Gönderilen alanlar değişir; boş metin adres/il/ilçeyi temizler. Aynı ad (Türkçe büyük/
     küçük harf duyarsız) başka sitede varsa 409 `site_already_exists`."""
     site = await session.get(Site, site_id, with_for_update=True)
-    if site is None:
+    if site is None or site.deleted_at is not None:
         raise NotFoundError("Site bulunamadı.")
     sent = body.model_fields_set
     if "name" in sent and body.name is not None and body.name != site.name:
@@ -481,10 +632,10 @@ class SitePlanUpdate(BaseModel):
 
 @router.patch("/sites/{site_id}/plan", summary="Sitenin planını değiştir")
 async def change_site_plan(
-    site_id: uuid.UUID, body: SitePlanUpdate, _: PlatformAdminDep, session: SessionDep
+    site_id: uuid.UUID, body: SitePlanUpdate, _: CustomerManager, session: SessionDep
 ) -> Written[SiteOut]:
     site = await session.get(Site, site_id)
-    if site is None:
+    if site is None or site.deleted_at is not None:
         raise NotFoundError
     try:
         plan = await _require_site_plan(session, body.plan_id)

@@ -27,6 +27,7 @@ from site_yonetim.domain.access import (
     UserKind,
 )
 from site_yonetim.domain.otp import OtpChannel, OtpPurpose
+from site_yonetim.domain.platform_team import PlatformRole
 
 
 class User(Base):
@@ -44,6 +45,10 @@ class User(Base):
         CheckConstraint("failed_login_count >= 0", name="failed_login_count"),
         CheckConstraint("email IS NOT NULL OR phone IS NOT NULL", name="contact_required"),
         CheckConstraint(r"phone ~ '^\+[1-9][0-9]{7,14}$'", name="phone_e164"),
+        CheckConstraint(
+            f"platform_role IS NULL OR {enum_check('platform_role', PlatformRole)}",
+            name="platform_role",
+        ),
     )
 
     email: Mapped[str | None] = mapped_column(Text, unique=True)
@@ -52,7 +57,9 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(Text, default=UserKind.STAFF.value)
     is_active: Mapped[bool] = mapped_column(default=True)
-    is_platform_admin: Mapped[bool] = mapped_column(default=False)
+    is_platform_admin: Mapped[bool] = mapped_column(default=False)  # platform ekibi üyesi
+    # Platform ekibindeki rol (B-MF-02, `domain/platform_team.py`); boşsa platform yöneticisi.
+    platform_role: Mapped[str | None] = mapped_column(Text)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failed_login_count: Mapped[int] = mapped_column(default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

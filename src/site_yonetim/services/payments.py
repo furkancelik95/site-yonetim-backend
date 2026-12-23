@@ -120,6 +120,7 @@ async def record_payment(
     today: date,
     recorded_by: str,
     cash_account_id: uuid.UUID | None = None,
+    receipt_group_id: uuid.UUID | None = None,
 ) -> RecordedPayment:
     check_amount(amount)
     if day > today:
@@ -155,6 +156,7 @@ async def record_payment(
         note=note,
         status=PaymentStatus.CONFIRMED.value,
         created_by_name=recorded_by,
+        receipt_group_id=receipt_group_id,
     )
     session.add(payment)
     await session.flush()

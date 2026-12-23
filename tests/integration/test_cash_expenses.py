@@ -379,7 +379,7 @@ async def test_account_rules(kasa: Kasa) -> None:
         "/cash-accounts", {"name": "Deniz", "kind": "bank", "iban": "DE89370400440532013000"}
     )
     assert bad_iban.json()["error"]["fields"] == {
-        "iban": "IBAN geçersiz görünüyor (TR ile başlamalı)."
+        "iban": "IBAN 'TR' ile başlamalı ve 26 karakter olmalı."
     }
     with site_scope(kasa.site_id):
         async with kasa.factory() as session, session.begin():

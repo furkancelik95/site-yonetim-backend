@@ -31,6 +31,7 @@ from site_yonetim.models import (
     SiteFinanceSummary,
     Unit,
 )
+from site_yonetim.services.sites import site_visible
 
 OPEN = [s.value for s in ACTIVE_STATUSES]
 
@@ -173,7 +174,8 @@ class Overview:
 
 
 async def overview(factory: async_sessionmaker[AsyncSession]) -> Overview:
-    """Kullanım ölçüsü; site ve müşteri listeleri ada göre sıralı (platform ölçeğinde küçük)."""
+    """Kullanım ölçüsü; site ve müşteri listeleri ada göre sıralı (platform ölçeğinde küçük).
+    Silinmiş (kurulumdaki, yumuşak silinen) site listelere ve sayılara girmez (backend #95)."""
     with all_sites_scope():
         async with factory() as session:
             units = await unit_counts(session)
@@ -182,6 +184,7 @@ async def overview(factory: async_sessionmaker[AsyncSession]) -> Overview:
                     select(Site, Organization.name, Plan.name, Plan.max_units)
                     .outerjoin(Organization, Organization.id == Site.organization_id)
                     .outerjoin(Plan, Plan.id == Site.plan_id)
+                    .where(site_visible())
                     .order_by(Site.name)
                 )
             )
@@ -212,7 +215,7 @@ async def overview(factory: async_sessionmaker[AsyncSession]) -> Overview:
     return Overview(
         customer_count=len(customers),
         site_count=len(usage),
-        unit_count=sum(units.values()),
+        unit_count=sum(item.units for item in usage),
         sites=usage,
         customers=customers,
     )

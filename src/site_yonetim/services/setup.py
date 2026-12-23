@@ -8,6 +8,7 @@ Finans modu yalnız `platform` (Mod K / KiviERP ortak kararı A-01 bekliyor). İ
 henüz yok: madde `ok=false`, zorunlu değil.
 """
 
+import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
@@ -30,6 +31,7 @@ from site_yonetim.services.vehicles import read_settings
 
 FINANCE_MODE: Literal["platform"] = "platform"
 LIST_MAX = 5
+UNITS_MAX = 100  # maddedeki sorunlu bölüm listesi (A-ST-02): ilk 100
 
 
 class SetupRuleError(Exception):
@@ -40,6 +42,15 @@ class SetupRuleError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class ChecklistUnit:
+    """Maddeyi bozan bölüm (A-ST-02): kullanıcı düzelteceği bölüme gidebilsin."""
+
+    id: uuid.UUID
+    display_name: str
+    issue: str  # no_owner · shares_incomplete · land_share_missing · land_share_denominator
+
+
+@dataclass(frozen=True, slots=True)
 class ChecklistItem:
     key: str
     label: str
@@ -47,6 +58,7 @@ class ChecklistItem:
     detail: str
     link: str | None
     required: bool
+    units: tuple[ChecklistUnit, ...] = ()
 
 
 def _names(items: list[str]) -> str:
@@ -105,6 +117,17 @@ async def checklist(session: AsyncSession, site: Site, today: date) -> list[Chec
     )
     if summary.units_without_land_share and summary.land_share_denominator:
         land_detail += f" · {summary.units_without_land_share} bölümde arsa payı yok"
+    other_denominator = summary.land_share_issue_count - summary.units_without_land_share
+    if other_denominator > 0:
+        land_detail += f" · {other_denominator} bölümde payda farklı"
+    land_units = tuple(
+        ChecklistUnit(
+            u.id,
+            u.display_name,
+            "land_share_missing" if u.issue == "missing" else "land_share_denominator",
+        )
+        for u in summary.land_share_issues
+    )
     return [
         ChecklistItem(
             "structure",
@@ -121,6 +144,10 @@ async def checklist(session: AsyncSession, site: Site, today: date) -> list[Chec
             f"{len(no_owner)} bölümde malik yok: {_names(no_owner)}" if no_owner else "Tamam",
             "daireler",
             True,
+            tuple(
+                ChecklistUnit(u.id, u.display_name, "no_owner")
+                for u in summary.units_without_owner[:UNITS_MAX]
+            ),
         ),
         ChecklistItem(
             "shares",
@@ -129,6 +156,10 @@ async def checklist(session: AsyncSession, site: Site, today: date) -> list[Chec
             f"{len(gaps)} bölümde hisse toplamı %100 değil: {_names(gaps)}" if gaps else "Tamam",
             "daireler",
             True,
+            tuple(
+                ChecklistUnit(u.id, u.display_name, "shares_incomplete")
+                for u in summary.units_shares_incomplete[:UNITS_MAX]
+            ),
         ),
         ChecklistItem(
             "land_share",
@@ -139,6 +170,7 @@ async def checklist(session: AsyncSession, site: Site, today: date) -> list[Chec
             land_detail,
             "daireler",
             False,
+            land_units,
         ),
         ChecklistItem(
             "bank",
