@@ -118,13 +118,16 @@ draft ──tebliğ──> notified ──7 gün itiraz süresi──> finalized
 | Birden çok kesinleşmiş proje varsa | `fiscal_year` en büyük olan kullanılır |
 | `notified` olunca | `objection_deadline = notified_on + 7 gün` |
 | `finalized` proje **değiştirilemez** | İİK m.68 belgesidir. Değişiklik gerekiyorsa yeni proje hazırlanır, eskisi `superseded` olur |
+| **Red** (B-IP-04, 23.12.2026) | `draft` ya da `notified` proje reddedilebilir → `rejected`; gerekçe türü (`mistake` sehven · `wrong_entry` yanlış giriş · `resident_objection` sakin itirazı · `other`) ve 3–500 karakter açıklama **zorunlu**. `finalized` reddedilmez (revize edilir); kesinleştirmesi onay bekleyen proje reddedilmez (409 `finalize_pending`) |
+| **Revizyon** (B-IP-03, 23.12.2026) | Üzerine yazılmaz: yalnız `finalized` ya da `rejected` proje revize edilir; yeni satır (`version + 1`, `previous_plan_id`), kalemler kopyalanır, süreç `draft`'tan baştan başlar (tebliğ → itiraz → kesinleşme). `notified` proje itiraz süresi bitene kadar revize edilmez (kesinleşir ya da reddedilir); `draft` doğrudan düzenlenir; `superseded` revize edilmez. Bir sürümün tek revizyonu olur (benzersiz `previous_plan_id`). Kesinleşmiş eski sürüm, yenisi kesinleşene kadar tahakkukun kaynağıdır; yenisi kesinleşince `superseded` olur. Eski sürümden kesilmiş tahakkuklara dokunulmaz |
+| **Başlangıç ayı** (C-10, 23.12.2026) | `start_month` (1–12, varsayılan 1). Mali yılın başlangıç ayından önceki dönemlerinde hiçbir kalem kesilmez; yıllık tutar **başlangıç ayından yıl sonuna kalan aylara** `distribute` ile bölünür (60.000 TL, Temmuz → ayda 10.000; kuruş kaybı yok). Yalnız taslakta değişir |
 
 **Kalemin dönem tutarı:**
 
 | `frequency` | Dönem tutarı |
 |---|---|
-| `monthly` | `distribute(annual_amount, [1]*12)[ay − 1]` |
-| `quarterly` | `distribute(annual_amount, [1]*4)[çeyrek]` |
+| `monthly` | `distribute(annual_amount, [1]*12)[ay − 1]` (başlangıç ayı varsa kalan ay sayısına) |
+| `quarterly` | `distribute(annual_amount, [1]*4)[çeyrek]` (başlangıç ayı varsa kesim ayı sayısına) |
 | `yearly` | `annual_amount` |
 | `one_time` | `annual_amount` |
 
@@ -135,9 +138,9 @@ Ocak–Nisan 83,34, Mayıs–Aralık 83,33; 12 ayın toplamı 1.000,00.
 
 | `frequency` | Kesildiği dönem |
 |---|---|
-| `monthly` | her ay |
-| `quarterly` | Ocak, Nisan, Temmuz, Ekim |
-| `yearly` | projenin mali yılının (`fiscal_year`) Ocak'ı |
+| `monthly` | her ay (mali yılda başlangıç ayından itibaren) |
+| `quarterly` | Ocak, Nisan, Temmuz, Ekim (başlangıç ayı varsa: başlangıç ayı + sonraki çeyrek başları — Mayıs → Mayıs, Temmuz, Ekim) |
+| `yearly` | projenin mali yılının (`fiscal_year`) başlangıç ayı (varsayılan Ocak) |
 | `one_time` | o kalemin **geçerli** (ters kaydı alınmamış) bir kesimi yoksa — bir kez. Kesimi ters kaydedilirse yeniden kesilebilir |
 
 Önizleme, takvim gereği o dönem kesilmeyen kalemleri `not_due_items` olarak listeler.
@@ -401,6 +404,12 @@ Dönem (`periods`) yoksa oluşturulur.
   bulunulan ay.**
 - `charge_date` = o ayın **1'i**, `due_date` = o ayın `due_day`'i (K25 finans parametresi,
   varsayılan **10**; kesimden önceye düşerse sonraki ayın aynı günü). Sabit "+14 gün" kalktı.
+- **Geçmişte kalan varsayılan vade (C-11, 23.12.2026):** önizlemede vade verilmemişse ve
+  varsayılan vade **bugünden önceye** düşüyorsa, vade günü kuralı bugünden uygulanır: bu ayın
+  `due_day`'i geçtiyse sonraki ayın aynı günü (17.11'de Kasım tahakkuku → 10.12). Önizleme
+  `due_date_shifted`, `default_due_date`, `due_date_note` döner; ekran bu tarihi kaydetmeye
+  gönderir. Elle verilen vadeye dokunulmaz; vadesiz `POST /charge-runs`, otomatik takvim ve
+  demo verisi K25 varsayılanıyla çalışır (geriye uyum).
 
 ### 7.2.1 Taslak → onay → kesinleştirme (FIN-05, K21; 27.10.2026)
 - Koşu durumu: `draft` → `approval_pending` → `approved` → `posted` (· `rejected`, `cancelled`).
@@ -468,6 +477,8 @@ Gider ile ödeme **bilinçli olarak ayrı:** fatura geldiğinde gider yazılır,
 | expense_category_id | mevcut olmalı |
 | date | gelecekte olamaz (bugün + 1 güne kadar tolerans) |
 | vendor, document_number, note | kırpılır; 100 / 50 / 500 karakterde kesilir |
+| vendor_id (B-GD-03) | isteğe bağlı tedarikçi kartı; bu sitede olmalı (*"Tedarikçi bulunamadı."*). Verilirse `vendor` metni kartın adı olur — eski serbest metin alanı okunmaya devam eder |
+| contract_id (B-GD-05) | isteğe bağlı sözleşme; bu sitede olmalı. Sözleşme karta bağlıysa `vendor_id` onunla aynı olmalı (aksi 422 `fields.vendor_id`), boşsa sözleşmenin kartı yazılır; `vendor` boşsa sözleşmenin firması. Düzeltme kaydı ikisini de orijinalden alır |
 | dönem | `date`'in ayı; yoksa açılır. **Kapalıysa reddet:** *"09/2026 dönemi kapalı, bu tarihe kayıt yazılamaz."* |
 
 **"Ödendi" işaretlenerek kaydediliyorsa** ayrıca: kasa hesabı zorunlu (*"Ödendi işaretlenen
@@ -496,6 +507,9 @@ Aynı transaction: `paid_on` ve `cash_account_id` doldurulur + kasadan çıkış
 "Gerçekleşen gider" = `is_reversed = false` **ve** `reversal_of_id IS NULL` olan giderlerin
 toplamı. İkisi de listede görünür (soluk), toplama girmez.
 "Ödenmemiş" = bu kümeden `paid_on IS NULL` olanlar.
+Süzgeç (A-FN-06): yıl, ay (yılla), tarih aralığı (`date_from`–`date_to`, belge tarihi), kategori,
+tedarikçi kartı, sözleşme — liste, özet ve Excel aynı süzgeci kullanır. Ayın gider toplamı ve
+kategori kırılımı (A-BG-02) aynı kümeden, veritabanında toplanır.
 
 ## 10. Kasa ve banka
 
@@ -555,6 +569,8 @@ Site adından URL eki üretilir: "Aksu Konakları" → `aksu-konaklari`.
 - **Gider** = o yılın gerçekleşen giderleri (§9.4), belge tarihine göre.
 - Ay ay: gelir, gider, fark (12 ay; veri olmayan aylar da sıfırla gelir).
 - Kategori dökümü: kategori, tutar, kayıt sayısı, pay (%).
+- **Aylık kategori dökümü** (A-BG-02, 23.12.2026): her ayın satırında o ayın kategorileri (tutar,
+  kayıt sayısı, ay içindeki pay %); Excel'de "Aylık Kategori" sayfası. Tek sorgu, veritabanında.
 - **İşletme projesi karşılaştırması** (o yılın projesi varsa): kategori başına bütçelenen
   (kalemlerin `annual_amount` toplamı) × gerçekleşen, fark, kullanım %, `is_over` (gerçekleşen >
   bütçe). **Bütçede olmayan ama harcama yapılmış kategoriler de** bütçe 0 ile listelenir.

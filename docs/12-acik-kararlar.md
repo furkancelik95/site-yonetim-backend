@@ -116,6 +116,30 @@ istekleri 75–77'den.
 - **Taslak istisnaları (FIN-05 adım 5)** ve "sorumlu atanmalı" işareti yok; istisna kesinleşmeden
   sonra satır düzeltmesiyle yapılır.
 
+### Test notları — tahakkuk, işletme projesi, gider (#98, #99; 23.12.2026) — uygulanan varsayımlar
+
+- **C-10 başlangıç ayı:** docs/04'te ve kodda yıl ortası başlangıç için kural yoktu. Uygulanan:
+  yıllık tutar **başlangıç ayından yıl sonuna kalan aylara** `distribute` ile bölünür (12'ye
+  değil; 60.000 TL, Temmuz → ayda 10.000, kuruş kaybı yok). Başlangıçtan önceki dönemlerde kalem
+  kesilmez; üç aylık kalem başlangıç ayı + sonraki çeyrek başlarında, yıllık kalem başlangıç
+  ayında kesilir. **Açık:** başlangıç ayı yalnız projenin mali yılında geçerlidir; yeni proje
+  kesinleşmeden sonraki yılın dönemleri kesilirse eski kural (12'ye bölme) uygulanır — o yıl
+  için yeni proje hazırlanmalı. Farklı bir kural istenirse (ör. aynı aylık tutarla devam) PM kararı.
+- **C-11 geçmişte kalan vade:** yalnız önizlemede ve vade verilmediğinde; hedef tarih K25 vade
+  günü kuralıyla bugünden hesaplanır (17.11'de Kasım → 10.12). Vadesiz `POST /charge-runs`,
+  otomatik takvim ve elle verilen vade eski davranışla (geriye uyum; geçmiş dönemi bilerek
+  vadesi geçmiş yazan senaryolar bozulmasın).
+- **B-IP-04 red:** `draft` ve `notified` reddedilebilir; `finalized` reddedilmez (İİK m.68 belgesi
+  — revize edilir). Gerekçe türü listesi (sehven, yanlış giriş, sakin itirazı, diğer) test
+  notundaki örneklerden; açıklama her türde zorunlu.
+- **B-IP-03 revizyon:** bir sürümün tek revizyonu olur (doğrusal zincir); `superseded` revize
+  edilmez. Revizyon mali yılı değiştirmez.
+- **B-GD-05:** giderde sözleşme seçilince tedarikçi sözleşmenin kartından gelir; karta bağlı
+  olmayan (eski, serbest metinli) sözleşmede tedarikçi serbesttir. `contracts.vendor_id` FK'si
+  mevcut satırlar için `NOT VALID` kuruldu (eski bağlanamayan değerler silinmedi).
+- **Kapsam dışı (karar bekliyor, kararlar 22.12.2026 §2):** B-IP-02 kalem listesi (#9),
+  B-GD-04 KDV (#7), A-FN-09 sayaç → aidat (#8).
+
 ## PRD ile repo dokümanları arasındaki çelişkiler
 
 **Karar (Furkan, 30.09.2026; 19.10.2026'da yeni dokümanlar için yinelendi):** çelişkide
