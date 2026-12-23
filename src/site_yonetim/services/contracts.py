@@ -3,6 +3,9 @@ yönetir.
 
 - Sözleşme kaydı **gider yazmaz**; ödeme Giderler'den girilir.
 - Silinmez, arşivlenir. `days_left` ve `state` saklanmaz, sitenin bugününe göre hesaplanır.
+- **Tedarikçi kartı** (B-GD-05): `vendor_id` isteğe bağlı; verilirse bu sitenin kartı olmalı ve
+  `vendor` metni kartın adıyla doldurulur (metin boş bırakılabilir). Giderde sözleşme seçilince
+  tedarikçi bu karttan gelir.
 - **Bedel geçmişi** (Burhan'ın notu, servis isteği 70): bedel ya da ödeme sıklığı değişince eski
   bedel silinmez; `contract_amounts`'a `effective_from` ile yeni satır yazılır. O tarihten önceki
   hesaplar (karne aylık bedeli, artış öncesi bedel) eski bedelle yapılır. `contracts.amount` en
@@ -10,7 +13,7 @@ yönetir.
 """
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 
@@ -20,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from site_yonetim.domain.contract_performance import AmountSource
 from site_yonetim.domain.management import ContractCategory, ContractPeriod
 from site_yonetim.domain.members import FormFieldError
-from site_yonetim.models import Contract, ContractAmount
+from site_yonetim.models import Contract, ContractAmount, Vendor
 from site_yonetim.services.approvals import Person
 
 NOTICE_MAX = 365
@@ -42,6 +45,17 @@ class ContractData:
     notice_days: int | None
     auto_renew: bool
     note: str | None
+    vendor_id: uuid.UUID | None = None
+
+
+async def with_vendor_card(session: AsyncSession, data: ContractData) -> ContractData:
+    """Kart seçildiyse bu sitede olmalı; firma metni kartın adı olur (B-GD-05)."""
+    if data.vendor_id is None:
+        return data
+    name = await session.scalar(select(Vendor.name).where(Vendor.id == data.vendor_id))
+    if name is None:
+        raise FormFieldError({"vendor_id": "Tedarikçi kartı bulunamadı."})
+    return replace(data, vendor=name)
 
 
 def check(data: ContractData) -> ContractData:
@@ -49,7 +63,7 @@ def check(data: ContractData) -> ContractData:
     errors: dict[str, str] = {}
     vendor, subject = _clean(data.vendor), _clean(data.subject)
     if not 2 <= len(vendor) <= 200:
-        errors["vendor"] = "Firma adını yazın."
+        errors["vendor"] = "Firma adını yazın ya da tedarikçi kartı seçin."
     if not 2 <= len(subject) <= 300:
         errors["subject"] = "Sözleşmenin konusunu yazın."
     if data.category not in {c.value for c in ContractCategory}:
@@ -79,6 +93,7 @@ def check(data: ContractData) -> ContractData:
         notice_days=data.notice_days,
         auto_renew=data.auto_renew,
         note=_clean(data.note)[:2000] or None,
+        vendor_id=data.vendor_id,
     )
 
 
@@ -94,6 +109,7 @@ def current(item: Contract) -> ContractData:
         notice_days=item.notice_days,
         auto_renew=item.auto_renew,
         note=item.note,
+        vendor_id=item.vendor_id,
     )
 
 
@@ -108,13 +124,14 @@ def _apply(item: Contract, data: ContractData) -> None:
     item.notice_days = data.notice_days or 0
     item.auto_renew = data.auto_renew
     item.note = data.note
+    item.vendor_id = data.vendor_id
 
 
 async def create(
     session: AsyncSession, data: ContractData, *, actor: Person | None = None
 ) -> Contract:
     item = Contract(id=uuid.uuid7(), is_archived=False)
-    _apply(item, check(data))
+    _apply(item, check(await with_vendor_card(session, data)))
     session.add(item)
     await session.flush()
     if item.amount is not None:
@@ -141,7 +158,7 @@ async def update(
 ) -> Contract:
     """Bedel ya da sıklık değişirse bedel geçmişine bugünden (başlangıçtan önce değil) geçerli
     yeni satır yazılır; eski bedel yerinde kalır."""
-    clean = check(data)
+    clean = check(await with_vendor_card(session, data))
     rows = await amount_rows(session, item.id)
     # Form ya en son bedeli (sütun) ya da bugün geçerli bedeli gösterir: ikisi de "değişmedi".
     latest = (item.amount, item.period)
@@ -252,9 +269,8 @@ async def get(session: AsyncSession, contract_id: uuid.UUID) -> Contract | None:
     return found
 
 
-def list_query(archived: bool) -> Select[Contract]:
-    return (
-        select(Contract)
-        .where(Contract.is_archived.is_(archived))
-        .order_by(Contract.end_date, Contract.vendor, Contract.id)
-    )
+def list_query(archived: bool, vendor_id: uuid.UUID | None = None) -> Select[Contract]:
+    query = select(Contract).where(Contract.is_archived.is_(archived))
+    if vendor_id is not None:
+        query = query.where(Contract.vendor_id == vendor_id)
+    return query.order_by(Contract.end_date, Contract.vendor, Contract.id)

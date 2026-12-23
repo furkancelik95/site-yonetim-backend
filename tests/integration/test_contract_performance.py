@@ -173,9 +173,15 @@ async def test_performans_tanimlari_dogrulama_ve_kayit(world: World) -> None:
         "escalation.kind": "Artış için sözleşmede bedel olmalı.",
     }
 
-    vendor_id = str(uuid.uuid4())
+    unknown = await put(w, cid, {**S1_RULES, "vendor_id": str(uuid.uuid4())})
+    assert fields(unknown) == {"vendor_id": "Tedarikçi kartı bulunamadı."}  # B-GD-05
+    card = await w.post("/vendors", {"name": "Parıltı Temizlik Ltd.", "tax_no": "1234567890"})
+    vendor_id = card.json()["data"]["id"]
     saved = await put(w, cid, {**S1_RULES, "vendor_id": vendor_id})
     assert saved.status_code == 200, saved.text
+    assert saved.json()["data"]["vendor"]["name"] == "Parıltı Temizlik Ltd."  # kart bilgisi
+    detail = (await w.get(f"/contracts/{cid}")).json()
+    assert detail["vendor"] == "Parıltı Temizlik Ltd."  # firma metni kartın adı (B-GD-05)
     assert saved.json()["message"] == "Sözleşme performans kuralları kaydedildi."
     data = saved.json()["data"]
     assert data["vendor_id"] == vendor_id
