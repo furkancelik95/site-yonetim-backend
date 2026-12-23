@@ -458,6 +458,7 @@ class Payment(TenantMixin, Base):
         CheckConstraint(enum_check("status", PaymentStatus), name="status"),
         Index("ix_payments_site_date", "site_id", "date"),
         Index("ix_payments_account", "site_id", "ledger_account_id"),
+        Index("ix_payments_receipt_group", "site_id", "receipt_group_id"),
     )
 
     ledger_account_id: Mapped[uuid.UUID]
@@ -469,6 +470,9 @@ class Payment(TenantMixin, Base):
     note: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, default=PaymentStatus.CONFIRMED.value)
     created_by_name: Mapped[str | None] = mapped_column(Text)
+    # Bölüm bazında tek tahsilat (C-21): aynı işlemde yazılan, hesap başına ayrı tahsilatları
+    # bağlar (tek makbuz grubu). Tek hesaba girilen tahsilatta boş.
+    receipt_group_id: Mapped[uuid.UUID | None]
 
 
 class PaymentAllocation(TenantMixin, Base):

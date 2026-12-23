@@ -452,6 +452,7 @@ kalemleri malikin hesabına.
 | reference | TEXT NULL | boşsa hesabın `reference_code`'u |
 | note | TEXT NULL | |
 | status | TEXT | `pending` (sakin bildirdi) · `confirmed` · `cancelled` |
+| receipt_group_id | UUID NULL | bölüm bazında tek tahsilatta (#100 C-21) aynı işlemde yazılan hesap başına tahsilatları bağlar (tek makbuz grubu); dizin `(site_id, receipt_group_id)`. Göç 0049 |
 
 ### `payment_allocations` [K] — tahsilatın hangi borca sayıldığı
 | Sütun | Tip | Not |
@@ -482,6 +483,10 @@ kalemleri malikin hesabına.
 | created_by_name | TEXT NULL | |
 
 Aynı transaction'da cari defterde borç (`source = refund`) ve kasada çıkış (`source = refund`).
+"İade" onay kuralı varsa iade onay talebi olarak bekler (`approval_requests.subject_type =
+ledger_accounts`); hesap başına tek açık iade talebi — kısmi benzersiz dizin
+`uq_approval_requests_open_refund (site_id, subject_id) WHERE action_type = 'refund' AND status IN
+('pending', 'revision_requested')` (#97, göç 0049).
 
 ### `bank_imports` [K] — banka ekstresi önizlemesi
 | Sütun | Tip | Not |

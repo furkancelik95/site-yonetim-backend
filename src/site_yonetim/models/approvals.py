@@ -22,6 +22,7 @@ from sqlalchemy import (
     Index,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -96,6 +97,18 @@ class ApprovalRequest(TenantMixin, Base):
         CheckConstraint(enum_check("status", ApprovalStatus), name="status"),
         Index("ix_approval_requests_site_status", "site_id", "status"),
         Index("ix_approval_requests_site_requester", "site_id", "requested_by"),
+        # Cari hesaba bağlı bekleyen onaylar (A-FN-01): modül kaydına göre arama.
+        Index("ix_approval_requests_subject", "site_id", "subject_type", "subject_id"),
+        # A-FN-04: bir cari hesapta aynı anda tek açık iade talebi (kilit + kısıt).
+        Index(
+            "uq_approval_requests_open_refund",
+            "site_id",
+            "subject_id",
+            unique=True,
+            postgresql_where=text(
+                "action_type = 'refund' AND status IN ('pending', 'revision_requested')"
+            ),
+        ),
     )
 
     number: Mapped[int]

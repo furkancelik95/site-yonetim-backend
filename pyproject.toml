@@ -11,6 +11,7 @@ dependencies = [
     "cryptography>=44",
     "defusedxml>=0.7.1",
     "fastapi>=0.142.2",
+    "fpdf2>=2.9.0",
     "openpyxl>=3.1.5",
     "pydantic-settings>=2.15.0",
     "pyjwt>=2.15.1",
@@ -31,6 +32,10 @@ packages = ["src/site_yonetim"]
 [tool.uv]
 # Kilit dosyası (uv.lock) repoda durur; CI ve Docker `--locked` ile kurar.
 package = true
+# fpdf2 (cari ekstre PDF'i, #100 C-18) Pillow'u yalnız görsel eklemek için kullanır; biz PDF'e
+# görsel koymuyoruz. Pillow kurulmaz: imajda kullanılmayan yerel kod ve açık (ImageMath,
+# GHSA-rr9w-vmjp-9cg9 — düzeltmesi yok) olmaz. Görsel gerekirse bu satır kaldırılır.
+override-dependencies = ["pillow; sys_platform == 'never'"]
 
 # --- Lint / biçim -----------------------------------------------------------
 

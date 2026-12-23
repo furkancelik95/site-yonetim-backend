@@ -294,6 +294,15 @@ Ayrıca (Python backend): tahsilat tarihi ileri olamaz; kapalı hesaba ve kapal�
 > tahsilattan önce kilitlenir — aynı hesaba eşzamanlı iki
 > tahsilat aynı borcu iki kez kapatamaz (`08` §2 uygulama notu).
 
+**Bölüm bazında tek tahsilat (#100 C-21, 23.12.2026):** malik ve oturan hesabı tek işlemde
+ödenir; tutar hesap başına **istemcide açıkça** bölünür (hesaplar arası sıra ürün kararı
+bekliyor — `12`). Her hesap için yukarıdaki adımlar ayrı tahsilat olarak yazılır, hepsi tek
+transaction ve tek makbuz grubunda (`receipt_group_id`); biri reddedilirse hiçbiri yazılmaz.
+Hesaplar sıralı kilitlenir.
+
+**İade (#97 A-FN-04):** iade edilebilir = alacak − onay bekleyen iade; hesapta aynı anda tek açık
+iade talebi.
+
 ### 5.1 Hangi borca sayılır — en eski borçtan (FIFO)
 **Açık borçlar:** hesabın `debit > 0` olan her hareketi için
 `açık_tutar = debit − (bu harekete daha önce yapılmış payment_allocations toplamı)`.
