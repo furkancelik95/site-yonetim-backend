@@ -116,6 +116,25 @@ istekleri 75–77'den.
 - **Taslak istisnaları (FIN-05 adım 5)** ve "sorumlu atanmalı" işareti yok; istisna kesinleşmeden
   sonra satır düzeltmesiyle yapılır.
 
+### Test notları — onay, iade, bölüm tahsilatı (#97, #100; 23.12.2026) — uygulanan varsayımlar
+
+- **C-21 bölüm bazında tek tahsilat — dağıtım sırası ürün kararı bekliyor** (test notları kararlar
+  listesi, 22.12.2026, madde 10: "tek ödeme malik ve oturan hesapları arasında hangi sırayla
+  dağıtılsın?"). Karar verilene kadar **sistem sıra uydurmaz**: `GET …/units/{id}/payment-preview`
+  bölümün açık hesaplarını, bakiyelerini ve açık borçlarını döner (dağıtım önerisi yok);
+  `POST …/units/{id}/payments` hesap başına tutarı **istemcinin açıkça verdiği** satırlarla tek
+  işlemde (tek `Idempotency-Key`, tek makbuz grubu `payments.receipt_group_id`) hesap başına
+  ayrı tahsilat yazar — her biri mevcut tahsilat kuralıyla (FIFO mahsup, cari alacak, kasaya giriş);
+  biri kurala takılırsa hiçbiri yazılmaz. Karar gelince (ör. "önce oturan", "en eski vade önce")
+  yalnız önizleme bir öneri dağıtımı üretir; kayıt ucu değişmez.
+- **A-FN-02/03 onaycısı olmayan talep:** talebi açan, adımın tek rol sahibiyse (ya da `count`
+  talebi açan çıkınca karşılanamıyorsa) talep açılmaz, 409 `no_eligible_approver` (`06` §2.22).
+  Eskalasyon rolü kendiliğinden kullanılmaz (K20: hedef ve süre kuralda; otomatik seçim yok).
+  Sıralı kuralda sonraki adımın rolü arada boşalırsa K33'teki gibi talep beklemede kalır, geri
+  çekilebilir.
+- **A-FN-04 iade:** hesapta aynı anda tek açık iade talebi (kısmi benzersiz dizin); bekleyen tutar
+  doğrudan iadede de kullanılabilir alacaktan düşer.
+
 ## PRD ile repo dokümanları arasındaki çelişkiler
 
 **Karar (Furkan, 30.09.2026; 19.10.2026'da yeni dokümanlar için yinelendi):** çelişkide
