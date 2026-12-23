@@ -495,8 +495,8 @@ async def test_kural_degisikligi_ayrintisi_oneriyi_doner(world: World, board: li
     again = await w.post(f"/approvals/{request_id}/resubmit", {"rule": fixed})
     assert again.status_code == 200, again.text
     assert again.json()["data"]["rule_change"]["rule"]["amount_max"] == "15000.00"
-    # kural değişikliği dışındaki taleplerde alan boş
-    other = await open_request(w, me)
+    # kural değişikliği dışındaki taleplerde alan boş (talebi YK açar; Kerem onaycıdır)
+    other = await open_request(w, burak)
     assert (await detail(w, me, other))["rule_change"] is None
 
 
@@ -607,7 +607,12 @@ async def test_vekaleten_karar_ve_kendi_talebi(world: World, board: list[Member]
     ayse = board[0]
     await add_rule(w, steps=[{"roles": ["Yönetici"], "quorum": "any"}])
     request_id = await open_request(w, ayse)
-    own_request = await open_request(w, me)  # Kerem'in kendi talebi: onaycısı yok (N=0)
+    # Kerem tek Yönetici: kendi talebinin onaycısı olmaz, talep hiç açılmaz (#97 A-FN-02/03)
+    with pytest.raises(svc.ApprovalError) as unstaffed:
+        await open_request(w, me)
+    assert (unstaffed.value.status, unstaffed.value.code) == (409, "no_eligible_approver")
+    await member(w, "zeynep@test.local", "Zeynep YÖNETİCİ", "Yönetici")
+    own_request = await open_request(w, me)  # Kerem'in kendi talebi: onaycı Zeynep
     mert = await member(w, "mert@test.local", "Mert YÖNETİCİ", "Yönetici")
     created = await w.post(
         "/delegations", {"to_user_id": str(mert.id), "roles": ["Yönetici"], **period(-1, 3)}
@@ -630,5 +635,5 @@ async def test_vekaleten_karar_ve_kendi_talebi(world: World, board: list[Member]
 
     blocked = await act(w, mert, own_request, "approve")
     assert blocked.status_code in (403, 404)
-    unreachable = (await detail(w, me, own_request))["steps"][0]
-    assert (unreachable["eligible"], unreachable["quorum_unreachable"]) == (0, True)
+    step = (await detail(w, me, own_request))["steps"][0]
+    assert (step["eligible"], step["quorum_unreachable"]) == (1, False)

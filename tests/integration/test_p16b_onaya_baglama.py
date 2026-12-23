@@ -130,7 +130,9 @@ async def test_iade_kurali_varsa_onaya_duser_onayda_yazilir(world: World) -> Non
     replay = await refund(world, "100.00", key=key)  # aynı anahtar: aynı talep
     assert replay.json()["data"]["approval_request_id"] == request_id
     over = await refund(world, "999.00")  # denetimler talepten önce: talep açılmaz
-    assert over.status_code == 422
+    # #97 A-FN-04: hesapta açık iade talebi varken ikincisi (tutarı ne olursa olsun) açılmaz
+    assert over.status_code == 409, over.text
+    assert over.json()["error"]["code"] == "refund_already_requested"
 
     who = await approver(world)
     decided = await decide(world, who, request_id)
