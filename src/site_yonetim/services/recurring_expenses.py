@@ -31,6 +31,7 @@ from site_yonetim.domain.money import ZERO, round_money
 from site_yonetim.models import ExpenseCategory, RecurringExpense, RecurringExpenseRun
 from site_yonetim.models.audit import Actor, set_actor
 from site_yonetim.services import cash, expenses
+from site_yonetim.services.sites import operating_site_ids
 
 logger = logging.getLogger(__name__)
 
@@ -283,6 +284,8 @@ async def run_all(
                     .order_by(RecurringExpense.site_id)
                 )
             )
+            operating = await operating_site_ids(session)  # pasif/silinmiş sitede gider yok
+    site_ids = [s for s in site_ids if s in operating]
     set_actor(Actor(None, ACTOR, None))
     results: list[tuple[uuid.UUID, Outcome]] = []
     for site_id in site_ids:

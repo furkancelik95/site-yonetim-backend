@@ -42,6 +42,7 @@ from site_yonetim.models import (
     User,
 )
 from site_yonetim.services.roles import active_at, stored
+from site_yonetim.services.sites import site_visible
 from site_yonetim.services.support import granted_sessions
 
 
@@ -102,7 +103,7 @@ async def load_user_access(
             org_sites: dict[object, list[SiteRef]] = {org_id: [] for org_id in org_ids}
             if org_ids:
                 for site in await session.scalars(
-                    select(Site).where(Site.organization_id.in_(org_ids))
+                    select(Site).where(Site.organization_id.in_(org_ids), site_visible())
                 ):
                     org_sites[site.organization_id].append(_ref(site))
             organizations = [
@@ -120,7 +121,7 @@ async def load_user_access(
                     await session.execute(
                         select(SiteMembership, Site)
                         .join(Site, Site.id == SiteMembership.site_id)
-                        .where(SiteMembership.user_id == user.id)
+                        .where(SiteMembership.user_id == user.id, site_visible())
                     )
                 ).all()
                 assignments = list(

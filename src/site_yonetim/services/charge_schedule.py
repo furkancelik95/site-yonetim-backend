@@ -32,6 +32,7 @@ from site_yonetim.models import ChargeSchedule, ChargeScheduleRun, Site
 from site_yonetim.models.audit import Actor, set_actor
 from site_yonetim.services import charge_drafts, charging
 from site_yonetim.services.approvals import ApprovalError, Person
+from site_yonetim.services.sites import operating_site_ids
 
 logger = logging.getLogger(__name__)
 
@@ -274,6 +275,8 @@ async def run_all(
                     )
                 )
             )
+            operating = await operating_site_ids(session)  # pasif/silinmiş sitede tahakkuk yok
+    site_ids = [s for s in site_ids if s in operating]
     set_actor(Actor(None, ACTOR, None))
     results: list[SiteResult] = []
     for site_id in site_ids:

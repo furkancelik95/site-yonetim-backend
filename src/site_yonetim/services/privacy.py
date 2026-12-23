@@ -55,6 +55,7 @@ from site_yonetim.models import (
 from site_yonetim.models.audit import Actor, set_actor
 from site_yonetim.services import notifications as notify_svc
 from site_yonetim.services import roles as roles_svc
+from site_yonetim.services.sites import site_visible
 
 RECENT_ENTRIES = 100
 
@@ -128,7 +129,7 @@ async def public_notice(
     """Herkese açık `/aydinlatma`: sitenin son sürümü (site adı + metin; kişi verisi yok)."""
     with all_sites_scope():
         async with factory() as session:
-            site = await session.scalar(select(Site).where(Site.slug == slug))
+            site = await session.scalar(select(Site).where(Site.slug == slug, site_visible()))
             if site is None:
                 return None
             notice: PrivacyNotice | None = await session.scalar(

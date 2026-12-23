@@ -875,6 +875,8 @@ UPDATE/DELETE tetikleyiciyle reddedilir.
 | `persons.merged_into_id`, `merged_at` | kişi birleştirme izi; birleşen kişi listelenmez |
 | `registrations.requested_unit_id` | herkese açık formda listeden seçilen bölüm |
 | `sites.lifecycle_status`, `went_live_at` | `setup` / `live` (YAP-01); mevcut siteler `live` |
+| `sites.deactivated_at`, `deactivation_reason` | pasif site (göç 0047, A-ST-04): ikisi birlikte dolu/boş; veri yerinde, yazma kapalı, geri aktife alınır |
+| `sites.deleted_at` | yumuşak silme (göç 0047, A-ST-01/C-23): **yalnız** `lifecycle_status = setup` ve `went_live_at IS NULL` (CHECK). Silinirken `slug` → `{ek}-silindi-{8 hane}`, `name_key` → `{anahtar} (silindi …)` (ad ve ek yeniden kullanılabilir; asılları denetim kaydında). Satırlar silinmez |
 
 ### Güvenlik, devriye, otopark (göç 0030 — servis istekleri 40–46, K30) [K]
 

@@ -165,6 +165,17 @@ def earliest_effective_date(today: date, closed_months: Iterable[tuple[int, int]
     return earliest
 
 
+def setup_effective_floor(closed_months: Iterable[tuple[int, int]]) -> date | None:
+    """Kurulumdaki sitede (C-09) ölçü/arsa payının ilk değeri geçmiş tarihli girilebilir; yalnız
+    kapanmış (kapanıştaki ya da kilitli) son dönemin içine ya da öncesine düşemez. Kapanmış
+    dönem yoksa sınır yok (`None`). Canlı sitede `earliest_effective_date` geçerlidir."""
+    closed = list(closed_months)
+    if not closed:
+        return None
+    year, month = max(closed)
+    return next_month(date(year, month, 1))
+
+
 def check_effective_date(effective: date, earliest: date, field: str) -> None:
     if effective < earliest:
         raise StructureRuleError(

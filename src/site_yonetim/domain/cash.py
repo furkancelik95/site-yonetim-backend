@@ -12,6 +12,7 @@ from enum import StrEnum
 
 from site_yonetim.domain.finance import FinanceRuleError
 from site_yonetim.domain.money import ZERO, round_money
+from site_yonetim.domain.validation import normalize_iban
 
 ACCOUNT_NAME_MIN, ACCOUNT_NAME_MAX = 2, 60
 TEXT_MIN, TEXT_MAX = 3, 200
@@ -55,15 +56,15 @@ def clean_account_name(name: str) -> str:
 
 
 def clean_iban(value: str | None) -> str | None:
-    """Yalnız harf/rakam, büyük harf; `TR` ile başlar, 16–34 karakter (§10.1)."""
+    """Yalnız harf/rakam, büyük harf; TR IBAN: 26 karakter ve ISO 13616 mod-97 kontrol
+    basamağı (§10.1; site açılışındaki IBAN kuralıyla aynı — `domain/validation.normalize_iban`).
+    Boş → `None` (IBAN yok)."""
     if value is None or not value.strip():
         return None
-    iban = _IBAN_CHARS.sub("", value.upper())
-    if not (iban.startswith("TR") and 16 <= len(iban) <= 34):
-        raise FinanceRuleError(
-            "invalid_iban", "IBAN geçersiz görünüyor (TR ile başlamalı).", field="iban"
-        )
-    return iban
+    try:
+        return normalize_iban(_IBAN_CHARS.sub("", value.upper()))
+    except ValueError as exc:
+        raise FinanceRuleError("invalid_iban", str(exc), field="iban") from None
 
 
 def opening_amounts(opening_balance: Decimal) -> tuple[Decimal, Decimal] | None:

@@ -48,6 +48,7 @@ from site_yonetim.services import delivery, structure
 from site_yonetim.services import privacy as privacy_svc
 from site_yonetim.services.approvals import ExecutionError
 from site_yonetim.services.approvals import Person as ApprovalPerson
+from site_yonetim.services.sites import site_operating
 
 CODE_BYTES = 8
 _NUMBER_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
@@ -108,7 +109,9 @@ async def site_by_code(factory: async_sessionmaker[AsyncSession], code: str) -> 
                 await session.execute(
                     select(Site.id, Site.name, Site.slug, Site.lifecycle_status)
                     .join(RegistrationLink, RegistrationLink.site_id == Site.id)
-                    .where(RegistrationLink.code == code, RegistrationLink.is_enabled)
+                    .where(
+                        RegistrationLink.code == code, RegistrationLink.is_enabled, site_operating()
+                    )
                 )
             ).first()
     return PublicSite(*row) if row else None

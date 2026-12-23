@@ -236,3 +236,39 @@ Bunlar karar değil, **hata**. Yeni backend'de doğru kural uygulanır; referans
 - **K8 — acil durum yoklaması (27.10.2026):** Saklama süresi site ayarı, doküman varsayılanı 30 gün (`emergency_settings.retention_days`). Doküman süreyi "[AÇIK — avukat teyidine bağlı]" diye işaretlediği için otomatik silme (`auto_purge`) **kapalı başlar**; gece işi `run-emergency-purge` yalnız açık sitelerde siler (özet kalır). Hukuk teyidi gelince varsayılan açılabilir.
 - **K5 ile bağlı (P16c):** Okuma onayı SMS yedeği ve acil durum push/SMS'i dış kanal gerektirir. SMS yedeği `services/outbound.send_sms` arayüzünden geçer (P16c `register_sms_sender` ile bağlanacak; şimdilik gönderilmez, kişi sayısı kayda geçer). Acil durum `notify(..., category=urgent)` ile yazılır; P16c teslim katmanı aynı çağrıdan push + SMS üretecek. Sessiz saatler P16c'nin `communication-settings` ayarından okunacak (şimdilik doküman varsayılanı 22:00–08:00, `services/announcements.quiet_hours`).
 - **Açık:** okuma raporunun zaman damgalı PDF'i ve belge arşivine kaydı (S-04) yapılmadı — ekran yazdır/PDF veriyor; ticari ileti / İYS süzgeci; duyuru onay kuralı; hane üyesi onayı (hane üyeleri teslim almadığı için listede yok); QR/NFC ve çevrimdışı yoklama (mobil); acil bilgi kartında dil varyantı.
+
+## Site yaşam döngüsü ve kasa/banka düzenleme (backend #94, #95 — 23.12.2026)
+
+Kaynak: test notları (A 18.11, C 17.11; kararlar 22.12.2026). Uygulanan muhafazakâr varsayımlar:
+
+- **Pasife alma koşulları — karar #4 (A-ST-04) bekleniyor; varsayılan engelleyici.** Platform
+  yöneticisi ön kontrolü (`GET /platform/sites/{id}/deactivation-check`) görür: açık borçlu ve
+  alacaklı (avanslı) cari hesap, bakiyesi sıfır olmayan kasa/banka hesabı, ödenmemiş gider,
+  kesinleşmemiş tahakkuk taslağı, bekleyen onay, açık talep, bekleyen kayıt başvurusu — **yalnız
+  sayılar** (`05` §5). Bunlardan biri bile varsa pasife alma 409 `deactivation_blocked`; "üst
+  yönetici onayı", "kapanış mutabakatı" gibi akışlar kurulmadı (karar bekliyor). Pasif sitede
+  **veri silinmez**: okuma açık, yazma 403 `site_inactive`, finans gece işleri (otomatik
+  tahakkuk, gecikme tazminatı, tekrarlayan gider) çalışmaz, davet ve herkese açık kayıt
+  bağlantısı kapanır; KVKK saklama/anonimleştirme işleri **çalışmaya devam eder** (yasal yükümlülük).
+  Site `POST …/activate` ile geri aktife alınır. Karar gelince engelleyici/uyarı ayrımı
+  `domain/site_lifecycle.DEACTIVATION_CHECKS` üzerinden değiştirilir.
+- **Site silme (A-ST-01 / C-23) — yumuşak silme.** `04` §8 (finansal kayıt silinmez) ve `09` §5
+  (finansal kayıtlar yasal süre saklanır) kurulumdaki sitede bile tahakkuk/tahsilat olabildiği
+  için (Lale Evleri testinde 315 ₺ tahsilat vardı) fiziksel silmeyle çelişir. Bu yüzden silme
+  yalnız **hiç canlıya alınmamış** sitede, platform yöneticisince, adres eki yeniden yazılarak
+  yapılır ve satırları silmez: `sites.deleted_at` dolar, site her listeden/erişimden düşer, ad ve
+  adres eki yeniden kullanılabilsin diye `slug`/`name_key` değişir (asılları denetim kaydında).
+  Kalıcı temizlik (saklama süresi dolunca) K8 saklama politikasına bağlı — açık.
+- **Kasa hesabı IBAN kuralı:** `04` §10.1'deki "TR + 16–34 karakter" kuralı site açılışındaki
+  TR + 26 karakter + mod-97 kuralıyla birleştirildi (C-01). Eski kayıtlar yeniden doğrulanmaz.
+- **Kasa hesabını kapatma** bakiye sıfırken yapılır (kapalı hesap toplama girmez, para ekrandan
+  kaybolmasın). Dokümanda kural yoktu; muhafazakâr varsayım.
+- **Sakin ödeme bilgisi** sitenin banka hesabından beslenir (`04` §10.1a): ayrı "ödeme hesabı"
+  seçimi yok — birden çok IBAN'lı banka hesabında site IBAN'ı ilk bağlandığı hesabı izler. Ayrı
+  seçim gerekirse ürün kararı.
+- **Kurulumda geçmiş tarihli arsa payı (C-09):** kurulumdaki sitede ölçü/arsa payı yürürlüğü
+  geçmişe girilebilir; tek sınır kapanmış (kapanıştaki/kilitli) son dönem. Geçmiş tahakkuklar
+  değişmez (kayıtlı tutarlar). Canlı sitede mevcut kural sürer.
+- **Açılışta yönetici ataması (C-16):** Kullanıcılar ekranındaki akışın aynısı (yeni e-posta →
+  davet, kayıtlı → rol); platform yöneticisi siteye üye olmaz. Açılışta Excel aktarımını kimin
+  yapacağı karar #3 (A-ST-03) bekliyor — bu pakette yapılmadı.

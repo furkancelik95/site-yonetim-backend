@@ -55,6 +55,7 @@ from site_yonetim.api.v1 import (
     payments,
     plates,
     platform,
+    platform_sites,
     platform_support,
     polls,
     portfolio,
@@ -106,6 +107,7 @@ api_router.include_router(scheduled_reports.router)
 api_router.include_router(notifications.me_router)
 api_router.include_router(sites.router)
 api_router.include_router(platform.router)
+api_router.include_router(platform_sites.router)
 api_router.include_router(platform_support.router)
 api_router.include_router(platform_support.knowledge_router)
 api_router.include_router(support.router)

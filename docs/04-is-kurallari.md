@@ -524,12 +524,26 @@ kategori kırılımı (A-BG-02) aynı kümeden, veritabanında toplanır.
 
 ### 10.1 Hesap açma
 - Ad 2–60 karakter, sitede benzersiz (*"'Ziraat' adında bir hesap zaten var."*)
-- IBAN: yalnız harf/rakam bırakılır, büyük harfe çevrilir; `TR` ile başlamalı, 16–34 karakter
-  (*"IBAN geçersiz görünüyor (TR ile başlamalı)."*)
+- IBAN: yalnız harf/rakam bırakılır, büyük harfe çevrilir; **TR IBAN: 26 karakter ve ISO 13616
+  mod-97 kontrol basamağı** — site açılışındaki kuralla aynı (*"IBAN 'TR' ile başlamalı ve 26
+  karakter olmalı."* / *"IBAN kontrol basamağı hatalı; lütfen numarayı kontrol edin."*).
+  23.12.2026'ya kadar yalnız `TR` + 16–34 karakter aranıyordu; eski kayıtlar yeniden doğrulanmaz.
 - `opening_balance ≠ 0` ise aynı anda açılış hareketi: `source = opening`, açıklama
   `Açılış bakiyesi`, pozitifse `inflow`, negatifse `outflow`.
 - Yeni site açılınca iki hesap otomatik kurulur: **"Banka Hesabı"** (`bank`, sitenin IBAN'ı ile)
   ve **"Kasa"** (`cash`).
+
+### 10.1a Hesap düzenleme (C-01, backend #94 — 23.12.2026)
+- Düzenlenen: ad (aynı kural, kendisi hariç benzersiz), banka adı, IBAN (boş metin kaldırır),
+  not, açık/kapalı. **Tür, açılış bakiyesi ve açılış tarihi değişmez** (para — düzeltme hareketle).
+- Kapatma (`is_active = false`): bakiye sıfır olmalı (*"Bakiyesi sıfır olmayan hesap kapatılamaz;
+  önce bakiyeyi başka bir hesaba aktarın."*) — kapalı hesap toplam bakiyeye girmez, para
+  ekrandan "kaybolmasın". Yeniden açılabilir.
+- **Sakin ödeme bilgisi** (`sites.iban`, `sites.bank_name`) sitenin banka hesabından beslenir:
+  site IBAN'ı boşsa ya da düzenlenen/açılan banka hesabının (değişiklik öncesi) IBAN'ıysa hesabın
+  yeni bilgisi yazılır; o hesap IBAN'sız kalır ya da kapanırsa sıradaki aktif, IBAN'lı banka
+  hesabına geçilir (yoksa boş). Başka hesaba bağlı site IBAN'ına dokunulmaz. Kurulum kontrol
+  listesindeki IBAN maddesi zaten "aktif, IBAN'lı banka hesabı var mı"ya bakar.
 
 ### 10.2 Bakiye
 `SUM(inflow) − SUM(outflow)`. **Saklanmaz**, hareketten hesaplanır — büyük ölçekte özet tablo
