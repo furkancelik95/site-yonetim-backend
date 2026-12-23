@@ -105,12 +105,16 @@ jobs:
 
       - name: Sunucuya yükle ve kur
         run: |
+          set -o pipefail
           ssh_opts=(-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
           scp "${ssh_opts[@]}" -P "$DEPLOY_PORT" \
             "$RUNNER_TEMP/site-yonetim-backend.tar.gz" "$RUNNER_TEMP/site-yonetim-frontend.tar.gz" \
             "$DEPLOY_USER@$DEPLOY_HOST:/root/"
           ssh "${ssh_opts[@]}" -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
-            "tar -xzOf /root/site-yonetim-backend.tar.gz deploy/kurulum.sh | bash -s '$DEPLOY_DOMAIN'"
+            "tar -xzOf /root/site-yonetim-backend.tar.gz deploy/kurulum.sh > /root/kurulum-site-yonetim.sh && bash /root/kurulum-site-yonetim.sh '$DEPLOY_DOMAIN' </dev/null" \
+            | tee "$RUNNER_TEMP/kurulum.log"
+          # Betik yarıda kalırsa (stdin'i bir alt komut yutarsa) çıkış kodu 0 olabilir: son satırı ara.
+          grep -q '^Hazır: ' "$RUNNER_TEMP/kurulum.log" || { echo "::error::kurulum.sh sonuna kadar çalışmadı"; exit 1; }
 
       - name: Dışarıdan sağlık kontrolü
         run: |

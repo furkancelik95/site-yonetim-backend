@@ -66,7 +66,9 @@ cd "$DIR/backend/deploy"
 # `migrate` profilli (tools): düz `build` onu derlemez, göç eski kodla çalışır.
 docker compose --profile tools build
 docker compose up -d db
-docker compose run --rm migrate
+# -T ve </dev/null: betik stdin'den okunuyorsa (`| bash -s`) `run` kalanını yutmasın;
+# 23.12.2026'da göçten sonraki adımlar böyle atlandı, API eski imajla kaldı.
+docker compose run --rm -T migrate </dev/null
 docker compose up -d api
 docker compose up -d --force-recreate web  # Caddyfile yeni kod klasöründen
 
