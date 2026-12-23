@@ -61,3 +61,22 @@ docker compose ps
 docker compose logs -f api
 docker compose down          # durdur (veri kalır); `down -v` veriyi de siler
 ```
+
+## Otomatik dağıtım (GitHub Actions)
+
+`.github/workflows/deploy.yml`: main'e birleşen her PR'dan sonra CI yeşil olursa backend'in o
+commit'i ve frontend `main` yukarıdaki adımlarla (paketle → `scp` → `kurulum.sh`) sunucuya çıkar,
+ardından dışarıdan `/api/v1/health/ready` denetlenir. Yalnız frontend değiştiğinde ya da belirli
+bir dal denenecekse: Actions → **Dağıtım (demo sunucusu)** → *Run workflow* (backend/frontend dalı seçilir).
+
+Kurulum (bir kez), GitHub → Settings → Environments → **demo** (Deployment branches: yalnız `main`):
+
+| Ad | Tür | Değer |
+|---|---|---|
+| `DEPLOY_SSH_KEY` | secret | Yalnız bu iş için üretilmiş ed25519 özel anahtarı; açık anahtarı sunucuda `~/.ssh/authorized_keys` |
+| `DEPLOY_KNOWN_HOSTS` | secret | `ssh-keyscan -p 23422 37.230.105.210` çıktısı (host anahtarı sabitlenir) |
+| `DEPLOY_HOST` / `DEPLOY_PORT` / `DEPLOY_USER` | variable | `37.230.105.210` / `23422` / `root` |
+| `DEPLOY_DOMAIN` | variable | `site-yonetim.37-230-105-210.sslip.io` |
+
+Anahtarı iptal etmek için sunucudaki `authorized_keys` satırını silmek yeterli. Aynı anda tek
+dağıtım çalışır (`concurrency: deploy-demo`).
