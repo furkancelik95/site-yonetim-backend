@@ -10,6 +10,10 @@ dosya yeniden doğrulanır, tek transaction) → **7 gün içinde geri al**.
   (mutabakat, YAP-06 S4). Her satır devir bakiye kuralından geçer (hesap başına bir kez).
 - Geri alma: araç → pasif; bölüm aktarımı → oluşturulan kayıtlar silinir (sonradan kayıt
   bağlandıysa engellenir); açılış bakiyesi → ters kayıt (sonradan hareket girildiyse engellenir).
+- Bölüm aktarımında "var olanı güncelle" (C-06) ve tablo modu (C-19) kayıtlı bölümü de değiştirir:
+  geri almada eski değerler yazılır (m², arsa payı, tip bugünden geçerli yeni geçmiş satırıyla —
+  üzerine yazılmaz), eklenen ilişki ve hesaplar silinir, kapanan/açılan malik `-O` hesabı eski
+  hâline döner. Aktarımdan sonra aynı alan yeniden düzenlendiyse geri alma engellenir.
 """
 
 import csv
@@ -28,6 +32,7 @@ from site_yonetim.domain.finance import FinanceRuleError, LedgerSource
 from site_yonetim.domain.imports.numbers import CellValue, cell_decimal, cell_text
 from site_yonetim.domain.imports.unit_validator import ImportFileError, match_key
 from site_yonetim.domain.money import ZERO, round_money
+from site_yonetim.domain.structure import StructureRuleError, check_effective_date
 from site_yonetim.domain.vehicles import (
     VehicleKind,
     VehicleStatus,
@@ -46,7 +51,7 @@ from site_yonetim.models import (
     UnitType,
     Vehicle,
 )
-from site_yonetim.services import ledger, opening_balances, period_lock, vehicles
+from site_yonetim.services import ledger, opening_balances, period_lock, structure, vehicles
 from site_yonetim.services.imports import MAX_UPLOAD_BYTES, PENDING_TTL, ZIP_SIGNATURE, open_sheet
 
 ROLLBACK_WINDOW = timedelta(days=7)
@@ -548,6 +553,9 @@ async def blocked_by(session: AsyncSession, batch: ImportBatch) -> str | None:
             )
         return None
     if batch.type == "units":
+        changed = await _changed_since(session, batch)
+        if changed:
+            return changed
         account_ids = _ids(batch, "accounts")
         if account_ids:
             later = await session.scalar(
@@ -629,7 +637,8 @@ async def rollback(session: AsyncSession, batch: ImportBatch, *, today: date, no
     else:
         try:
             async with session.begin_nested():
-                removed = await _remove_units(session, batch)
+                removed = await _revert_updates(session, batch, today=today, now=now)
+                removed += await _remove_units(session, batch)
         except IntegrityError as exc:
             raise ImportRuleError(
                 409,
@@ -641,6 +650,134 @@ async def rollback(session: AsyncSession, batch: ImportBatch, *, today: date, no
     batch.rolled_back_at = now
     await session.flush()
     return removed
+
+
+def _updates(batch: ImportBatch, key: str) -> list[dict[str, Any]]:
+    return list((batch.created or {}).get(key, []))
+
+
+async def _changed_since(session: AsyncSession, batch: ImportBatch) -> str | None:
+    """Aktarımın güncellediği alan sonradan yeniden değiştiyse geri alma eski değeri yazamaz."""
+    unit_updates = _updates(batch, "unit_updates")
+    if unit_updates:
+        units = {
+            u.id: u
+            for u in await session.scalars(
+                select(Unit).where(Unit.id.in_([uuid.UUID(i["id"]) for i in unit_updates]))
+            )
+        }
+        edited = 0
+        for item in unit_updates:
+            unit = units.get(uuid.UUID(item["id"]))
+            if unit is None:  # pragma: no cover — bölüm silinmez
+                continue
+            if any(getattr(unit, k) != c["to"] for k, c in item.get("fields", {}).items()) or any(
+                structure.attr_text(k, getattr(unit, k)) != c["to"]
+                for k, c in item.get("attributes", {}).items()
+            ):
+                edited += 1
+        if edited:
+            return (
+                f"Aktarımın güncellediği {edited} bölüm sonradan yeniden düzenlendi; geri "
+                "alınamaz. Değerleri bölüm kartından düzeltin."
+            )
+    person_updates = _updates(batch, "person_updates")
+    if person_updates:
+        people = {
+            p.id: p
+            for p in await session.scalars(
+                select(Person).where(Person.id.in_([uuid.UUID(i["id"]) for i in person_updates]))
+            )
+        }
+        if any(
+            (person := people.get(uuid.UUID(item["id"]))) is not None
+            and any(getattr(person, k) != c["to"] for k, c in item["fields"].items())
+            for item in person_updates
+        ):
+            return "Aktarımın güncellediği kişi iletişim bilgisi sonradan değişti; geri alınamaz."
+    reopened = _ids(batch, "reopened_accounts")
+    if reopened and batch.imported_at is not None:
+        later = await session.scalar(
+            select(func.count())
+            .select_from(LedgerEntry)
+            .where(
+                LedgerEntry.account_id.in_(reopened),
+                LedgerEntry.created_at > batch.imported_at,
+            )
+        )
+        if later:
+            return (
+                f"Aktarımda yeniden açılan hesaplara sonradan {later} hareket girildi; geri "
+                "alınamaz."
+            )
+    return None
+
+
+async def _revert_updates(
+    session: AsyncSession, batch: ImportBatch, *, today: date, now: datetime
+) -> int:
+    """Kayıtlı bölüm ve kişilerde yapılan güncellemeleri eski değerlerine döndürür."""
+    unit_updates = _updates(batch, "unit_updates")
+    units = {
+        u.id: u
+        for u in await session.scalars(
+            select(Unit).where(Unit.id.in_([uuid.UUID(i["id"]) for i in unit_updates]))
+        )
+    }
+    if any(item.get("attributes") for item in unit_updates):
+        try:
+            check_effective_date(today, await structure.earliest_effective(session, today), "")
+        except StructureRuleError as exc:
+            raise ImportRuleError(
+                409,
+                "rollback_blocked",
+                "Bu ay kapatıldığı için ölçü, arsa payı ve tip değişikliği geri alınamaz.",
+            ) from exc
+    for item in unit_updates:
+        unit = units.get(uuid.UUID(item["id"]))
+        if unit is None:  # pragma: no cover — bölüm silinmez
+            continue
+        for name, change in item.get("fields", {}).items():
+            setattr(unit, name, change["from"])
+        reverse = {
+            name: {"from": change["to"], "to": change["from"]}
+            for name, change in item.get("attributes", {}).items()
+        }
+        if reverse:  # geçmiş üzerine yazılmaz: bugünden geçerli ters satır
+            await structure.record_attribute_change(
+                session,
+                unit,
+                reverse,
+                effective_from=today,
+                today=today,
+                now=now,
+                actor_name=f"Aktarım geri alındı ({batch.file_name})",
+                user_id=None,
+            )
+    person_updates = _updates(batch, "person_updates")
+    people = {
+        p.id: p
+        for p in await session.scalars(
+            select(Person).where(Person.id.in_([uuid.UUID(i["id"]) for i in person_updates]))
+        )
+    }
+    for item in person_updates:
+        person = people.get(uuid.UUID(item["id"]))
+        if person is not None:
+            for name, change in item["fields"].items():
+                setattr(person, name, change["from"])
+    # Kiracı eklenince kapanan malik `-O` hesabı açılır; malik eklenince açılan kapanır.
+    for ids, closed in (
+        (_ids(batch, "closed_accounts"), False),
+        (_ids(batch, "reopened_accounts"), True),
+    ):
+        if ids:
+            for account in await session.scalars(
+                select(LedgerAccount).where(LedgerAccount.id.in_(ids))
+            ):
+                account.is_closed = closed
+    await session.flush()
+    return len(unit_updates)
 
 
 async def _remove_units(session: AsyncSession, batch: ImportBatch) -> int:
