@@ -1,10 +1,10 @@
 """Platform ve kiracı tabloları — docs/03-veri-modeli.md §1. Hepsi GLOBAL (site_id yok)."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text
+from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
@@ -57,6 +57,11 @@ class Site(Base):
         CheckConstraint("fiscal_year_start_month BETWEEN 1 AND 12", name="fiscal_month"),
         CheckConstraint("slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'", name="slug_format"),
         CheckConstraint("lifecycle_status IN ('setup', 'live')", name="lifecycle_status"),
+        CheckConstraint(
+            "contract_end_date IS NULL OR contract_start_date IS NULL "
+            "OR contract_end_date >= contract_start_date",
+            name="contract_dates",
+        ),
     )
 
     name: Mapped[str] = mapped_column(Text)
@@ -79,11 +84,36 @@ class Site(Base):
     # "live". Kurulumdaki sitede sakin daveti ve herkese açık kayıt kapalıdır.
     lifecycle_status: Mapped[str] = mapped_column(Text, default="live", server_default="live")
     went_live_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Müşteri sözleşmesi (B-PY-06): site başına; bitişe yaklaşan sözleşmeler platformda uyarı.
+    contract_start_date: Mapped[date | None] = mapped_column(Date)
+    contract_end_date: Mapped[date | None] = mapped_column(Date, index=True)
 
     @validates("name")
     def _set_name_key(self, _key: str, value: str) -> str:
         self.name_key = site_name_key(value)
         return value
+
+
+class CustomerMeeting(Base):
+    """[G] Müşteriyle (yönetim şirketi) görüşme kaydı (B-PY-03). Sonraki görüşme tarihi takvime
+    düşer; müşterinin en son görüşmesindeki tarih geçerlidir. Kayıt düzenlenmez — düzeltme yeni
+    görüşme kaydıdır."""
+
+    __tablename__ = "customer_meetings"
+    __table_args__ = (
+        CheckConstraint("char_length(note) BETWEEN 3 AND 2000", name="note_length"),
+        CheckConstraint(
+            "next_meeting_on IS NULL OR next_meeting_on > met_on", name="next_after_met"
+        ),
+        Index("ix_customer_meetings_org_met", "organization_id", "met_on"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    met_on: Mapped[date] = mapped_column(Date)
+    note: Mapped[str] = mapped_column(Text)
+    next_meeting_on: Mapped[date | None] = mapped_column(Date)
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    created_by_name: Mapped[str] = mapped_column(Text)
 
 
 def site_name_key(name: str) -> str:

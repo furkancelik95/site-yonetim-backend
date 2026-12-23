@@ -183,6 +183,7 @@ class GateLog(TenantMixin, Base):
         CheckConstraint(enum_check("result", PlateResult), name="result"),
         CheckConstraint(enum_check("direction", GateDirection), name="direction"),
         Index("ix_gate_logs_site_day", "site_id", "log_date", "at"),
+        Index("ix_gate_logs_site_unit", "site_id", "unit_id", "at"),  # sakinin geçişleri
     )
 
     plate: Mapped[str | None] = mapped_column(Text)  # anonimleşince boş
