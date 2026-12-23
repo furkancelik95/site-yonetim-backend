@@ -17,7 +17,8 @@ from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from site_yonetim.domain.finance import PeriodStatus
+from site_yonetim.domain.finance import LedgerSource, PeriodStatus
+from site_yonetim.domain.invitations import HouseholdStatus
 from site_yonetim.domain.structure import (
     FULL_SHARE,
     SHARE_TOLERANCE,
@@ -25,10 +26,12 @@ from site_yonetim.domain.structure import (
     AccountKind,
     PartyRole,
     StructureRuleError,
+    UnitUsage,
     accounts_to_open,
     check_owner_share,
     check_party_end,
     earliest_effective_date,
+    is_active_on,
     month_start,
     most_common_count,
     owner_occupant_closable,
@@ -40,6 +43,7 @@ from site_yonetim.domain.text import tr_lower
 from site_yonetim.models import (
     Block,
     CommonArea,
+    HouseholdMember,
     LedgerAccount,
     LedgerEntry,
     Period,
@@ -111,7 +115,11 @@ async def current_parties(
 
 
 def units_query(
-    *, block_id: uuid.UUID | None, is_active: bool | None, q: str | None
+    *,
+    block_id: uuid.UUID | None,
+    is_active: bool | None,
+    q: str | None,
+    usage: UnitUsage | None = None,
 ) -> Select[Unit, Block, UnitType]:
     query = (
         select(Unit, Block, UnitType)
@@ -124,6 +132,8 @@ def units_query(
         query = query.where(Unit.block_id == block_id)
     if is_active is not None:
         query = query.where(Unit.is_active.is_(is_active))
+    if usage is not None:  # A-BB-04: konut / ticari / depo / otopark
+        query = query.where(Unit.usage == usage.value)
     if q:
         term = q.strip()
         compact = term.replace("-", "").replace(" ", "")
@@ -219,6 +229,8 @@ class AddedParty:
     closed_accounts: list[LedgerAccount] = field(default_factory=list)
     # Şimdilik açık kalan, günlük yapı işinin kapatacağı malik oturan hesapları
     kept_open_accounts: list[PendingOccupantClose] = field(default_factory=list)
+    # Kişinin bu bölümdeki kapalı oturan hesabı yeniden açıldıysa (aynı kişi yeniden eklendi)
+    reopened_accounts: list[LedgerAccount] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,7 +301,7 @@ async def add_party(
     session.add(party)
 
     has_tenant = bool(await _active_parties(session, unit.id, PartyRole.TENANT, start_date))
-    opened, _ = await _open_accounts(
+    opened, reopened = await _open_accounts(
         session,
         unit=unit,
         block=block,
@@ -301,7 +313,7 @@ async def add_party(
     if role is PartyRole.TENANT:
         closed, kept = await _review_owner_occupants(session, unit.id, person.id, start_date, today)
     await session.flush()
-    return AddedParty(party, opened, closed, kept)
+    return AddedParty(party, opened, closed, kept, reopened)
 
 
 async def end_party(session: AsyncSession, party: UnitParty, end_date: date) -> EndedParty:
@@ -334,6 +346,144 @@ async def end_party(session: AsyncSession, party: UnitParty, end_date: date) -> 
                     )
                 await session.flush()
     return EndedParty(party, reopened)
+
+
+@dataclass(frozen=True, slots=True)
+class ReinstatedParty:
+    party: UnitParty
+    previous_end: date
+    # Malik geri geldi ve bölümde kiracı yok: kapalı oturan (`-O`) hesabı yeniden açıldı
+    reopened_accounts: list[LedgerAccount] = field(default_factory=list)
+    opened_accounts: list[LedgerAccount] = field(default_factory=list)
+    # Kiracı geri geldi: çıkışta yeniden açılan malik `-O` hesabı kurala göre yeniden kapandı …
+    closed_accounts: list[LedgerAccount] = field(default_factory=list)
+    # … ya da (başlangıç ayı geçmedi / bakiye var) günlük yapı işi kapatacak
+    kept_open_accounts: list[PendingOccupantClose] = field(default_factory=list)
+    # Bitişten sonraki aylara yazılmış tahakkuk satırı: tutarlar değişmez, düzeltme elle
+    charges_after_end: int = 0
+
+
+async def reinstate_party(
+    session: AsyncSession, party: UnitParty, *, today: date
+) -> ReinstatedParty:
+    """Yanlışlıkla sona erdirilen ilişkiyi geri alır (A-KS-02): bitiş tarihi kaldırılır.
+
+    Cari hesap etkileri bitişin tersine, mevcut kurallarla çevrilir (docs/03 §5):
+    - **Kiracı:** çıkışta malike yeniden açılan oturan (`-O`) hesabı, kiracı eklenmiş gibi
+      kapanır — başlangıç ayı geçtiyse ve bakiye sıfırsa hemen, değilse günlük yapı işiyle.
+    - **Malik:** gereken hesaplar (kiracı yoksa `-O`) kapalıysa aynı kodla yeniden açılır.
+    Finansal kayıt değişmez: bitişten sonraki aylara yazılmış tahakkuklar sayılır ve bildirilir
+    (K9 kıst payı yeniden dağıtılmaz; gerekirse tahakkuk düzeltmesi). Kapanmış döneme düşen
+    geri alma, aynı kişinin sonradan açılmış aynı rol kaydı ve %100'ü aşan malik hissesi
+    engellenir.
+    """
+    if party.end_date is None:
+        raise StructureRuleError(
+            "party_not_ended", None, "Bu ilişki sona erdirilmemiş; geri alınacak bir şey yok."
+        )
+    previous_end = party.end_date
+    resume = previous_end + timedelta(days=1)
+    earliest = await earliest_effective(session, today)
+    if resume < earliest:
+        raise StructureRuleError(
+            "period_locked",
+            "end_date",
+            f"İlişki {resume:%d.%m.%Y} tarihinden itibaren geri açılacaktı ama bu tarih kapanmış "
+            f"bir döneme düşüyor (en erken {earliest:%d.%m.%Y}). Geri alınamaz; gerekirse "
+            "ilişkiyi yeni başlangıç tarihiyle yeniden ekleyin.",
+        )
+    role = PartyRole(party.role)
+    if role is PartyRole.RESIDENT:
+        member = await session.scalar(
+            select(HouseholdMember.id)
+            .where(
+                HouseholdMember.unit_id == party.unit_id,
+                HouseholdMember.person_id == party.person_id,
+            )
+            .limit(1)
+        )
+        if member is not None:
+            raise StructureRuleError(
+                "household_member",
+                None,
+                "Bu oturan kaydı hane üyeliğinden geliyor; hane üyesini yeniden davet edin.",
+            )
+    later = list(
+        await session.scalars(
+            select(UnitParty).where(
+                UnitParty.unit_id == party.unit_id,
+                UnitParty.role == party.role,
+                UnitParty.id != party.id,
+                or_(UnitParty.end_date.is_(None), UnitParty.end_date >= resume),
+            )
+        )
+    )
+    if any(p.person_id == party.person_id for p in later):
+        raise StructureRuleError(
+            "party_already_active",
+            "person_id",
+            "Bu kişinin bölümde aynı rolde sonradan açılmış bir kaydı var; geri almak yerine o "
+            "kaydı kullanın.",
+        )
+    if role is PartyRole.OWNER:
+        days = {resume} | {p.start_date for p in later if p.start_date > resume}
+        busiest = max(
+            sum(
+                (p.share_percent for p in later if is_active_on(p.start_date, p.end_date, day)),
+                Decimal(0),
+            )
+            for day in days
+        )
+        if busiest + party.share_percent > FULL_SHARE:
+            raise StructureRuleError(
+                "owner_shares_exceed",
+                "share_percent",
+                "Bölüme sonradan malik eklenmiş; bu ilişki geri alınırsa hisse toplamı %100'ü "
+                "aşar. Önce sonraki malik kaydını düzeltin.",
+            )
+    party.end_date = None
+    await session.flush()
+
+    unit = await session.get(Unit, party.unit_id)
+    block = await session.get(Block, unit.block_id) if unit is not None else None
+    if unit is None or block is None:  # pragma: no cover — FK
+        raise StructureRuleError("unit_not_found", None, "Bölüm bulunamadı.")
+    opened: list[LedgerAccount] = []
+    reopened: list[LedgerAccount] = []
+    closed: list[LedgerAccount] = []
+    kept: list[PendingOccupantClose] = []
+    if role in (PartyRole.OWNER, PartyRole.TENANT):
+        has_tenant = bool(await _active_parties(session, unit.id, PartyRole.TENANT, today))
+        opened, reopened = await _open_accounts(
+            session,
+            unit=unit,
+            block=block,
+            person_id=party.person_id,
+            accounts=accounts_to_open(role, unit_has_active_tenant=has_tenant),
+        )
+    if role is PartyRole.TENANT:
+        closed, kept = await _review_owner_occupants(
+            session, unit.id, party.person_id, party.start_date, today
+        )
+    charges = await session.scalar(
+        select(func.count())
+        .select_from(LedgerEntry)
+        .join(
+            LedgerAccount,
+            and_(
+                LedgerAccount.id == LedgerEntry.account_id,
+                LedgerAccount.site_id == LedgerEntry.site_id,
+            ),
+        )
+        .where(
+            LedgerAccount.unit_id == unit.id,
+            LedgerEntry.source == LedgerSource.CHARGE.value,
+            LedgerEntry.reversal_of_entry_id.is_(None),
+            LedgerEntry.date >= month_start(resume),
+        )
+    )
+    await session.flush()
+    return ReinstatedParty(party, previous_end, reopened, opened, closed, kept, charges or 0)
 
 
 async def _open_accounts(
@@ -542,6 +692,28 @@ def _audit_account(session: AsyncSession, account: LedgerAccount, *, closed: boo
     )
 
 
+async def household_count(session: AsyncSession, unit_id: uuid.UUID, today: date) -> int:
+    """Hane üyesi sayısı (A-BB-01): bugün etkin kiracı ve oturanlar ile bitmemiş hane üyeleri.
+
+    Hane üyesi daveti kabul edilince kişi "oturan" ilişkisiyle de eklenir; aynı kişi bir kez
+    sayılır (`UNION`). Henüz kabul edilmemiş davet (kişisi yok) kendi satırıyla sayılır. Malik
+    sayılmaz ("dolu bölüm" tanımı karar bekliyor — A-BB-05)."""
+    parties = select(UnitParty.person_id.label("key")).where(
+        UnitParty.unit_id == unit_id,
+        UnitParty.role.in_([PartyRole.TENANT.value, PartyRole.RESIDENT.value]),
+        UnitParty.start_date <= today,
+        or_(UnitParty.end_date.is_(None), UnitParty.end_date >= today),
+    )
+    members = select(
+        func.coalesce(HouseholdMember.person_id, HouseholdMember.id).label("key")
+    ).where(
+        HouseholdMember.unit_id == unit_id,
+        HouseholdMember.status != HouseholdStatus.ENDED.value,
+    )
+    keys = parties.union(members).subquery()
+    return int(await session.scalar(select(func.count()).select_from(keys)) or 0)
+
+
 async def unit_accounts(session: AsyncSession, unit_id: uuid.UUID) -> list[LedgerAccount]:
     rows = await session.scalars(
         select(LedgerAccount)
@@ -590,7 +762,7 @@ async def earliest_effective(session: AsyncSession, today: date) -> date:
     return earliest_effective_date(today, await closed_months(session))
 
 
-def _attr_text(name: str, value: Any) -> Any:
+def attr_text(name: str, value: Any) -> Any:
     """Değeri geçmişte saklanacak JSON biçimine çevirir (m² metin, kimlik metin)."""
     if value is None:
         return None
@@ -618,8 +790,8 @@ def attribute_changes(unit: Unit, requested: dict[str, Any]) -> dict[str, dict[s
     for name in VERSIONED_FIELDS:
         if name not in requested:
             continue
-        old = _attr_text(name, getattr(unit, name))
-        new = _attr_text(name, requested[name])
+        old = attr_text(name, getattr(unit, name))
+        new = attr_text(name, requested[name])
         if old != new:
             changes[name] = {"from": old, "to": new}
     return changes
