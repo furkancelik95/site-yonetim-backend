@@ -31,7 +31,7 @@ git -C backend archive --format=tar.gz -o /tmp/site-yonetim-backend.tar.gz <dal-
 git -C frontend archive --format=tar.gz -o /tmp/site-yonetim-frontend.tar.gz main
 scp -P 23422 -i ~/.ssh/mudavim_deploy /tmp/site-yonetim-*.tar.gz root@37.230.105.210:/root/
 ssh -p 23422 -i ~/.ssh/mudavim_deploy root@37.230.105.210 \
-  'tar -xzOf /root/site-yonetim-backend.tar.gz deploy/kurulum.sh | bash -s site-yonetim.37-230-105-210.sslip.io'
+  'tar -xzOf /root/site-yonetim-backend.tar.gz deploy/kurulum.sh > /root/kurulum-site-yonetim.sh && bash /root/kurulum-site-yonetim.sh site-yonetim.37-230-105-210.sslip.io </dev/null'
 ```
 
 Betik tekrar çalıştırılabilir: kodu temiz açar, sırları (`/opt/site-yonetim/.env`,
