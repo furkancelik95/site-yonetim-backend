@@ -183,3 +183,38 @@ Bunlar karar değil, **hata**. Yeni backend'de doğru kural uygulanır; referans
 - **K8 — acil durum yoklaması (27.10.2026):** Saklama süresi site ayarı, doküman varsayılanı 30 gün (`emergency_settings.retention_days`). Doküman süreyi "[AÇIK — avukat teyidine bağlı]" diye işaretlediği için otomatik silme (`auto_purge`) **kapalı başlar**; gece işi `run-emergency-purge` yalnız açık sitelerde siler (özet kalır). Hukuk teyidi gelince varsayılan açılabilir.
 - **K5 ile bağlı (P16c):** Okuma onayı SMS yedeği ve acil durum push/SMS'i dış kanal gerektirir. SMS yedeği `services/outbound.send_sms` arayüzünden geçer (P16c `register_sms_sender` ile bağlanacak; şimdilik gönderilmez, kişi sayısı kayda geçer). Acil durum `notify(..., category=urgent)` ile yazılır; P16c teslim katmanı aynı çağrıdan push + SMS üretecek. Sessiz saatler P16c'nin `communication-settings` ayarından okunacak (şimdilik doküman varsayılanı 22:00–08:00, `services/announcements.quiet_hours`).
 - **Açık:** okuma raporunun zaman damgalı PDF'i ve belge arşivine kaydı (S-04) yapılmadı — ekran yazdır/PDF veriyor; ticari ileti / İYS süzgeci; duyuru onay kuralı; hane üyesi onayı (hane üyeleri teslim almadığı için listede yok); QR/NFC ve çevrimdışı yoklama (mobil); acil bilgi kartında dil varyantı.
+
+## Sakin geçmişi ve platform ekibi/müşteri yönetimi (backend #101, #102 — 23.12.2026)
+
+Uygulanan muhafazakâr varsayımlar (ürün teyidi bekliyor):
+
+- **Platform rolleri (B-MF-02):** sabit liste — Yönetici (`admin`), Destek (`support`), Yazılım
+  geliştirici (`developer`), Muhasebe (`accounting`), Satış (`sales`); izinleri `05` §5a. Rol
+  tanımı kodda (`domain/platform_team.py`); platformda özel rol yok. `platform_role` boşsa yönetici
+  sayılır (eski kayıtlar ve testler); göç mevcut üyeleri `admin` yapar.
+- **Destek bileti türü (A-DS-01):** `software` (yazılım geliştirme: hata/yeni özellik), `process`
+  (süreç desteği: kullanım, iş akışı), `other`. Varsayılan `process` — eski biletler ve türü
+  göndermeyen istemciler süreç desteği sayılır.
+- **Atama (B-MF-03):** destek personeli sitelere atanır; yalnız atandığı sitelerin ve kendisine
+  atanmış biletleri görür. Yeni bilet o siteye atanmış, bilet türüne bakan etkin ilk (en eski
+  atanan) personele kendiliğinden düşer; kimse yoksa atanmamış kalır ve **ilk yanıtlayan
+  üstlenir**. Yönetici elle atar/değiştirir. Geliştirici bütün sitelerde yalnız `software`
+  biletlerini görür.
+- **Sözleşme tarihleri (B-PY-06):** site başına tutulur (müşteri tek sözleşmeyle birden çok site
+  açabildiği için en ince düzey); müşteri ayrıntısında siteler listelenir. "Bitişe yaklaşan"
+  eşiği istek parametresi, varsayılan 30 gün (en çok 365). Süre bitince kullanım **durmaz**
+  (plan tavanı kuralıyla aynı: uyarı).
+- **Görüşme kaydı (B-PY-03):** müşteri (yönetim şirketi) başına; bağımsız site (şirketsiz) için
+  görüşme yok. Kayıt düzenlenmez/silinmez; takvim müşterinin **en son** görüşmesindeki sonraki
+  görüşme tarihini gösterir.
+- **Destek seviyesi (A-PY-04):** plan tanımında `support_tier` zaten vardı (göç 0039); plan
+  çıktısına `support_tier` + `support_tier_label` eklendi. Seed: Başlangıç mesai içi, Standart ve
+  Pro kritik konularda 7/24, Yönetim Şirketi tam 7/24 (Ürün Dokümanı 3.2).
+- **Site düzenleme (`PATCH /platform/sites/{id}`)** şimdilik yalnız `platform.admin`: site yaşam
+  döngüsü ayrı pakette; o paket birleşince `platform.customers.manage`'e açılabilir.
+- **Sakin geçişleri (A-SK-01):** yalnız bölüme bağlanabilen kayıtlar (kayıtlı araç / misafir
+  plakası eşleşmesi) görünür; bilinmeyen plaka hiçbir sakine gösterilmez. Görevli adı ve serbest
+  metin ayrıntı sakine dönmez (başka kişinin bilgisi sızmasın).
+- **Kapsam dışı — ürün kararı #11 bekliyor:** B-PY-04 (paket/fiyat/indirim/ek paket), B-PY-05
+  (ücretsiz paket/demo süresi), B-MF-01 (platform şirketinin gelir-gider kaydı). Fiyat ve
+  faturalama modeli belirlenmeden veri modeli kurulmadı.

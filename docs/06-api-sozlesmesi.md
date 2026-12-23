@@ -138,27 +138,49 @@ Her hata aynı gövdeyi döner:
 | DELETE | `/me/sessions?keep_current=true` | giriş | R | "tüm cihazlardan çık" → `{revoked, current_revoked}`; `keep_current=false` bu oturumu da kapatır (frontend girişe döner) |
 | GET | `/me/security-events` | giriş | R | giriş geçmişim, son 50: `[{at, kind, label, device, ip}]`; `kind`: `login_succeeded` · `login_failed` · `account_locked` · `logout` · `password_changed` · `session_revoked` · `token_reused` · `code_sent` · `code_failed` · `code_locked` · `mfa_enabled` · `mfa_disabled` · `mfa_failed` · `recovery_code_used` · `recovery_codes_regenerated` · `password_reset` · `phone_changed` · `step_up` · `invitation_sent` · `invitation_accepted` |
 
-### 2.2 Platform (yalnız platform yöneticisi — değilse 404)
+### 2.2 Platform (yalnız platform ekibi — değilse 404)
+Platform ekibi üyesi (`users.is_platform_admin`) değilse bütün `/platform/*` uçları **404**. Üye
+rolünün alanı dışındaki uç **403** ("Bu işlem platform rolünüzün alanı dışında."). Rol ve izinler
+`05` §5a; izinler `GET /me` → `platform_permissions`. Aşağıdaki "İzin" sütunu boşsa ilgili
+okuma izni `platform.overview.read`, yazma `platform.customers.manage` (backend #102).
+
 | Yöntem | Yol | Durum | Not |
 |---|---|---|---|
 | GET | `/platform/overview` | R | müşteri sayısı, site sayısı, bölüm sayısı, tavanı aşan siteler, müşteri ve site listeleri (sayfalı: `customers`, `sites`). Yalnız kullanım ölçüsü — borç/sakin verisi yok (`05` §5) |
-| GET | `/platform/plans?scope=site\|organization` | R | sayfalı; her planda `scope` (`site` · `organization`). `scope` boşsa hepsi (geriye uyumlu); **site formu `scope=site` kullanır**. Şirket planı = `portfolio` modülünü içeren plan (Yönetim Şirketi). Geçersiz `scope` 422 |
+| GET | `/platform/plans?scope=site\|organization` | R | sayfalı; her planda `support_tier` (`business_hours` · `critical_24_7` · `full_24_7`) ve `support_tier_label` (A-PY-04); her planda `scope` (`site` · `organization`). `scope` boşsa hepsi (geriye uyumlu); **site formu `scope=site` kullanır**. Şirket planı = `portfolio` modülünü içeren plan (Yönetim Şirketi). Geçersiz `scope` 422 |
 | POST | `/platform/customers` | R | `{name, tax_number?, plan_id, admin_full_name, admin_email}` → organizasyon + ilk yetkili (Sahip) + **bir kez gösterilen geçici parola** (`Cache-Control: no-store`). Tek transaction. Aynı e-posta 409 `email_already_exists`, olmayan plan 422. `tax_number`: 10 hane VKN ya da 11 hane T.C. kimlik no, sağlama basamağıyla doğrulanır (422 `fields.tax_number`) |
 | POST | `/platform/sites` | R | `{name, slug?, plan_id, organization_id?, property_kind, city?, district?, iban?, bank_name?}` → site + varsayılan kurulum (`10-demo-veri.md` §3). IBAN TR + mod-97 doğrulanır. Aynı ad (Türkçe büyük/küçük harf duyarsız) ya da slug 409 `site_already_exists`. Yanıtta ayrıca `requested_slug` (gönderilmediyse null) ve `slug_adjusted` (gönderilen ek `04` §11 kuralıyla düzeltildi); mesaj kullanılan eki söyler. Ad "… Sitesi/Site" ile bitiyorsa mesaja "sitesi" eklenmez. Şirket planı (`scope: organization`) 422 `organization_plan` (`fields.plan_id`) |
 | PATCH | `/platform/sites/{id}/plan` | R | `{plan_id}` — şirket planı 422 `organization_plan` (`fields.plan_id`) |
-| PATCH | `/platform/sites/{id}` | R | `{name?, address?, city?, district?}` — yalnız gönderilen alanlar; boş metin adres/il/ilçeyi temizler. Adres eki ve plan buradan değişmez. Aynı ad 409 `site_already_exists`, olmayan site 404 |
+| PATCH | `/platform/sites/{id}` | R | **yalnız `platform.admin`** (site yaşam döngüsü paketi). `{name?, address?, city?, district?}` — yalnız gönderilen alanlar; boş metin adres/il/ilçeyi temizler. Adres eki ve plan buradan değişmez. Aynı ad 409 `site_already_exists`, olmayan site 404 |
 | PATCH | `/platform/customers/{id}` | R | `{name}` (3–150) → `{organization_id, name, tax_number, plan_id}`. Vergi no ve plan değişmez; müşteride iletişim/adres alanı yok |
+| GET | `/platform/customers/{id}` | R | **B-PY-02** `platform.customers.read`. `{organization_id, name, tax_number, plan, contacts[{user_id, full_name, email, role, is_active}], sites[{id, name, slug, lifecycle_status, plan{id, name, max_units, support_tier, support_tier_label}, units, over_cap, contract{start_date, end_date, days_left, expiring, expired}}], unit_count, last_meeting, next_meeting_on}`. `over_cap`: bölüm sayısı plan tavanını aştı — uyarıdır, kullanım durmaz. Olmayan müşteri 404 |
+| PUT | `/platform/sites/{id}/contract` | R | **B-PY-06** `platform.customers.manage`. `{contract_start_date?, contract_end_date?}` (ikisi birlikte yazılır, boş = temizle) → `{site_id, site_name, contract}`. Bitiş başlangıçtan önce 422 `fields.contract_end_date`; olmayan site 404 |
+| GET | `/platform/contracts/expiring?days=30&include_expired=false` | R | **B-PY-06** `platform.customers.read`. Sayfalı, bitişi yakın önce; `days` 0–365 (varsayılan 30), yanıtta `days`. Satır `{site_id, site_name, site_slug, organization_id, organization_name, plan_name, contract_start_date, contract_end_date, days_left}`; `include_expired=true` süresi geçmişleri de getirir (`days_left` negatif) |
+| GET · POST | `/platform/customers/{id}/meetings` | R | **B-PY-03** okuma `platform.customers.read`, yazma `platform.customers.manage`. Sayfalı, yeniden eskiye. POST `{met_on, note (3–2000), next_meeting_on?}` → 201 `{id, organization_id, met_on, note, next_meeting_on, created_by, created_at}`. `met_on` bugünden sonra 422; `next_meeting_on` görüşmeden önce/aynı gün 422. Düzenleme/silme yok (düzeltme yeni kayıt) |
+| GET | `/platform/meetings/calendar?from=&to=` | R | **B-PY-03** `platform.customers.read`. Sayfalı; her müşterinin **en son** görüşmesindeki sonraki görüşme tarihi, yakın olan önce: `{organization_id, organization_name, next_meeting_on, overdue, last_met_on, last_note, meeting_id}`. `from` boşsa geciken (`overdue`) planlar da gelir |
+
+#### Platform ekibi (B-PY-01, B-MF-02/03)
+| Yöntem | Yol | İzin | Durum | Not |
+|---|---|---|---|---|
+| GET | `/platform/roles` | her ekip üyesi | R | `[{key, name, description, permissions[{key, description}], ticket_kinds, site_scoped}]` — `05` §5a |
+| GET | `/platform/users` | `platform.users.manage` | R | sayfalı, ada göre: `{id, full_name, email, platform_role, role_name, is_active, invitation_pending, mfa_enabled, last_login_at, created_at, sites[{site_id, site_name, site_slug, assigned_at, assigned_by}]}` |
+| POST | `/platform/users` | `platform.users.manage` | R | `{full_name, email, platform_role}` → 201 `{user, invitation{expires_at, sent_to, preview_url, test_provider}}` (`Cache-Control: no-store`). **Parola dönmez**: kişi P16c davet bağlantısından parolasını belirler (`POST /auth/invitations/{token}/accept`). Aynı e-posta 409 `email_already_exists`; ad/e-posta 422 |
+| POST | `/platform/users/{id}/resend-invitation` | `platform.users.manage` | R | yeni davet bağlantısı; parolası belirlenmişse 409 `already_active` |
+| PATCH | `/platform/users/{id}` | `platform.users.manage` | R | `{platform_role?, is_active?}` — kendi rolünü/erişimini değiştiremez (409 `self_change`); son etkin yönetici düşürülemez (409 `last_admin`); pasifleştirme oturumları kapatır |
+| POST | `/platform/users/{id}/sites` | `platform.users.manage` | R | `{site_id}` → 201; kişi bilet yanıtlayan etkin bir rolde olmalı (422 `fields.user_id`); zaten atanmışsa 409 `already_assigned`; olmayan site 404 |
+| DELETE | `/platform/users/{id}/sites/{site_id}` | `platform.users.manage` | R | atamayı kaldırır (kayıt silinmez, `removed_at`); atama yoksa 404 |
 
 ### 2.2a Platform destek ve bilgi bankası (servis istekleri 82–84; PYN-04, PYN-06)
 | Yöntem | Yol | İzin | Durum | Not |
 |---|---|---|---|---|
-| GET | `/sites/{slug}/support-tickets?status=` | yönetim rolleri (`members.manage` · `finance.read` · `modules.manage`) | R | sayfalı. Bilette `sla{first_due, resolve_due, first_breached, resolve_breached, first_response_overdue, breached}` — `breached` = ilk yanıt ya da çözüm hedefi aşıldı (tek tanım); `first_response_overdue` = açık, hiç yanıtlanmamış, ilk yanıt hedefi geçmiş. **`summary{open, sla_breached, first_response_overdue, critical}`**: sitenin açık (çözüldü/kapandı dışı) biletleri veritabanında sayılır; sayfa ve `status` süzgecinden bağımsız. Ekranın SLA aşımı rozeti `summary.sla_breached` olmalı |
-| GET | `/platform/support-tickets?status=` | platform yöneticisi | R | sayfalı, kritik önce; aynı bilet şeması ve `summary` (tüm tesisler) |
+| GET | `/sites/{slug}/support-tickets?status=&kind=` | yönetim rolleri (`members.manage` · `finance.read` · `modules.manage`) | R | sayfalı. Bilette `sla{first_due, resolve_due, first_breached, resolve_breached, first_response_overdue, breached}` — `breached` = ilk yanıt ya da çözüm hedefi aşıldı (tek tanım); `first_response_overdue` = açık, hiç yanıtlanmamış, ilk yanıt hedefi geçmiş. **`summary{open, sla_breached, first_response_overdue, critical}`**: sitenin açık (çözüldü/kapandı dışı) biletleri veritabanında sayılır; sayfa ve `status` süzgecinden bağımsız. Ekranın SLA aşımı rozeti `summary.sla_breached` olmalı. **A-DS-01:** bilette `kind` (`software` yazılım geliştirme · `process` süreç desteği · `other` diğer), `kind_label`, `assigned_to_id`, `assigned_to_name`; `kind` süzgeci. Açarken `kind` gönderilebilir (varsayılan `process`) |
+| GET | `/platform/support-tickets?status=&kind=&mine=` | `platform.support.tickets` | R | sayfalı, kritik önce; aynı bilet şeması ve `summary`. **Görünürlük (B-MF-03):** rolün bilet türleri (geliştirici yalnız `software`); destek personeli yalnız **atandığı sitelerin** ve kendisine atanmış biletleri görür, `summary` de buna göre. `mine=true` yalnız bana atananlar. Görünürlük dışındaki bilete yanıt/atama 404 |
+| POST | `/platform/support-tickets/{id}/assign` | `platform.support.assign` | R | `{user_id \| null}` — kişi etkin ekip üyesi, bilet türüne bakan ve (site kapsamlıysa) siteye atanmış olmalı; değilse 422 `fields.user_id`. Yeni bilet siteye atanmış uygun ilk personele kendiliğinden düşer; atanmamış bileti ilk yanıtlayan üstlenir |
 | GET | `/knowledge-articles?q=&screen=&audience=` | giriş | R | sayfalı; **yayından kaldırılan (arşiv) makale görünmez**. Makalede `archived_at` |
 | POST | `/knowledge-articles/{id}/feedback` | giriş | R | `{helpful}`; arşivdeki makale 404 |
-| GET | `/platform/knowledge-articles?q=&audience=&archived=` | platform yöneticisi | R | yönetim listesi; `archived=true` yayından kaldırılanlar |
-| POST · PATCH | `/platform/knowledge-articles` · `/{id}` | platform yöneticisi | R | yayınla · düzenle |
-| POST | `/platform/knowledge-articles/{id}/archive` · `/restore` | platform yöneticisi | R | yayından kaldır · yeniden yayınla; ikinci kez 409 `already_archived` / `not_archived`. Kalıcı silme yok |
+| GET | `/platform/knowledge-articles?q=&audience=&archived=` | `platform.knowledge.manage` | R | yönetim listesi; `archived=true` yayından kaldırılanlar |
+| POST · PATCH | `/platform/knowledge-articles` · `/{id}` | `platform.knowledge.manage` | R | yayınla · düzenle |
+| POST | `/platform/knowledge-articles/{id}/archive` · `/restore` | `platform.knowledge.manage` | R | yayından kaldır · yeniden yayınla; ikinci kez 409 `already_archived` / `not_archived`. Kalıcı silme yok |
 
 ### 2.3 Portföy
 | Yöntem | Yol | İzin | Durum | Not |
@@ -519,6 +541,8 @@ hatırlatma — kargolar sayfa sayfa gezilir, 200 ile sınırlı değil — ve y
 | GET · POST | `/sites/{slug}/resident/permits` | sakin | R | `{rules, items}` kendi bölümlerinin başvuruları / yeni başvuru `{unit_id?, type, date_from, date_to?, contractor?, description}` — tarih bugünden önce olamaz (422) |
 | GET | `/sites/{slug}/resident/transparency-reports[/{id}]` | sakin | Y | **K32:** yayınlanmış şeffaflık raporları (kişi/bölüm yok). Eski `resident/expenses` ve `resident/files/{id}` (tüm giderler + fatura görüntüsü) **kaldırıldı** |
 | GET | `/sites/{slug}/resident/packages` | sakin | Y | dairelerine gelen, teslim bekleyen kargolar **teslim koduyla** (modül: `packages`) |
+| GET | `/sites/{slug}/resident/packages/history?status=waiting\|delivered` | sakin | R | **A-SK-02** sayfalı, yeniden eskiye: kendi bölümlerinin bekleyen + teslim edilmiş kargoları `{id, unit_id, unit_name, carrier, status, received_at, delivered_at, delivered_to, pickup_code}`. `pickup_code` **yalnız bekleyen kargoda** ve yalnız bölüm tarafına (vekil hariç) dolu; teslim edilende null. Görevli adı ve not dönmez. Modül kapalıysa 404 |
+| GET | `/sites/{slug}/resident/gate-logs?unit_id=&direction=in\|out&from=&to=` | sakin | R | **A-SK-01** sayfalı, yeniden eskiye: kendi bölüm(ler)ine bağlı giriş-çıkış kayıtları (kayıtlı araç / misafir plakası eşleşenler) `{id, unit_id, unit_name, at, direction, plate, result, gate_name}`. Kaydı yapan görevli ve serbest metin ayrıntı **dönmez**; başka bölüm `unit_id` 404. Modül: `visitors` (kapalıysa 404) |
 
 "Sakin" = üyeliğinde `person_id` olan kullanıcı; yoksa **403** ("Bu ekran yalnız sakinler
 içindir"). Sakin, `requests.read` izni olmadan da kendi taleplerini görür (`05` §6).
@@ -873,7 +897,7 @@ işaretli `common_areas` kayıtlarıdır. Saatler `"SS:DD"` metni, tarih `YYYY-A
 | GET | `/sites/{slug}/reservations/report?to=` | `requests.assign` | R | son 30 gün (`from` = `to` − 29) `{from, to, rows: [{area_id, area_name, total, cancelled, checked_in, no_show, no_show_rate (doğrulama yoksa null), occupancy (metin, %), revenue}]}` |
 | GET | `/sites/{slug}/resident/reservable-areas` | sakin | R | açık ve kanalı `staff` olmayan alanlar |
 | GET | `/sites/{slug}/resident/reservable-areas/{id}/availability?date=&unit_id=` | sakin | R | `{slots, blocked_until (no-show kısıtı), debt_block (K11 gerekçesi)}` |
-| GET | `/sites/{slug}/resident/reservations` | sakin | R | `{reservations: [... + code, verify, cancel_hours] (son 30), waitlist: [açık kayıtlar]}` |
+| GET | `/sites/{slug}/resident/reservations?page=&page_size=&period=upcoming\|past` | sakin | R | `{reservations: [... + code, verify, cancel_hours], waitlist: [açık kayıtlar], total, page, page_size}`. **A-SK-04:** sayfalı geçmiş; `page_size` varsayılan 30 (eski davranış: ilk sayfa = son 30), en çok 200. `period=upcoming` bugün ve sonrası etkin, `past` önceki günler ya da iptal/gelmedi |
 | POST | `/sites/{slug}/resident/reservations` | sakin | R | `{area_id, date, start, people, guests, waitlist, unit_id?}` → 201/202; hane üyesi "Rezervasyon" yetkisi yoksa 403; hata kodları: 422 `fields.area_id/date/start/people/guests`, 409 `area_closed` · `channel` · `debt_restricted` (K11) · `noshow_blocked` · `limit` · `duplicate` · `slot_full` (boş saatlerle) · `already_waiting` · `no_account` |
 | POST | `/sites/{slug}/resident/reservations/{id}/cancel` | sakin | R | kendi bölümü; ücret kuralı yukarıdaki gibi |
 | POST | `/sites/{slug}/resident/waitlist/{id}/accept` · `/leave` | sakin | R | teklifi kabul (akış yeniden işler; süresi dolmuşsa 409 `expired`) / listeden çık |
