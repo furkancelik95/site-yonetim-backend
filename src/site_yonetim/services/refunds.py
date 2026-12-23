@@ -8,6 +8,9 @@ bakiyeyi sıfıra doğru çeker) ve kasa/bankada **çıkış** hareketi (`CashSo
   hesaplanır — eşzamanlı iki iade aynı alacağı iki kez geri ödeyemez.
 - İade borcu "açık borç" değildir: sonraki tahsilat ona mahsup edilmez (`payments._OPEN_DEBTS`).
 - Kapalı hesaba da iade yapılabilir: taşınan sakinin alacağını kapatmanın yolu budur.
+- Onaylı akış (A-FN-04): hesapta aynı anda **tek açık iade talebi** olur (kilit altında denetim +
+  kısmi benzersiz dizin `uq_approval_requests_open_refund`); onayda bekleyen iade tutarı
+  kullanılabilir alacaktan düşülür — doğrudan iade de bekleyen talebin tutarını iade edemez.
 - Avansın mahsubu (açık karar K4) ne olursa olsun iade ayrı işlemdir. Değişmez; geri alınamaz
   (cari defter için ters kayıt ucu henüz yok).
 """
@@ -16,10 +19,11 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from site_yonetim.domain.approvals import ActionType
+from site_yonetim.domain.approvals import OPEN_STATUSES, ActionType
 from site_yonetim.domain.cash import CashSource
 from site_yonetim.domain.finance import FinanceRuleError, LedgerSource
 from site_yonetim.domain.money import EPSILON, ZERO, round_money
@@ -31,6 +35,8 @@ from site_yonetim.services import cash, ledger, period_lock
 from site_yonetim.services.approvals import ExecutionError, Person
 from site_yonetim.services.charging import BUSINESS_TZ
 
+SUBJECT_TYPE = "ledger_accounts"
+
 
 async def _ledger_balance(session: AsyncSession, account_id: uuid.UUID) -> Decimal:
     value = await session.scalar(
@@ -39,6 +45,28 @@ async def _ledger_balance(session: AsyncSession, account_id: uuid.UUID) -> Decim
         )
     )
     return round_money(value if value is not None else ZERO)
+
+
+def pending_requests_query(account_id: uuid.UUID) -> Select[ApprovalRequest]:
+    """Hesabın onay bekleyen (ya da revizyondaki) iade talepleri."""
+    return select(ApprovalRequest).where(
+        ApprovalRequest.action_type == ActionType.REFUND.value,
+        ApprovalRequest.subject_type == SUBJECT_TYPE,
+        ApprovalRequest.subject_id == account_id,
+        ApprovalRequest.status.in_([s.value for s in OPEN_STATUSES]),
+    )
+
+
+async def pending_amount(session: AsyncSession, account_id: uuid.UUID) -> Decimal:
+    """Onayda bekleyen iade toplamı (kullanılabilir alacaktan düşülür)."""
+    query = pending_requests_query(account_id).subquery()
+    value = await session.scalar(select(func.coalesce(func.sum(query.c.amount), 0)))
+    return round_money(Decimal(value or 0))
+
+
+def refundable(balance: Decimal, pending: Decimal) -> Decimal:
+    """İade edilebilir tutar: alacak − onayda bekleyen iade (en az 0)."""
+    return max(ZERO, round_money(-balance - pending))
 
 
 async def _validate(
@@ -66,16 +94,27 @@ async def _validate(
     await period_lock.ensure_writable(session, day)
     cash_account = await cash.active_account(session, cash_account_id)
 
+    # Kilit altında: eşzamanlı iki iade (ya da iade talebi) aynı alacağı iki kez kullanamaz.
     await ledger.lock_accounts(session, [account.id])
     credit = -await _ledger_balance(session, account.id)
     if credit <= EPSILON:
         raise FinanceRuleError(
             "no_credit", "Bu hesabın alacak bakiyesi yok; iade yapılamaz.", conflict=True
         )
-    if amount > credit:
+    pending = await pending_amount(session, account.id)
+    available = refundable(-credit, pending)
+    if pending > ZERO and available <= EPSILON:
+        raise FinanceRuleError(
+            "refund_pending",
+            f"Bu hesabın alacağının {format_money_tr(pending)} kadarı onay bekleyen iade "
+            "talebinde; talep sonuçlanmadan yeni iade yapılamaz.",
+            conflict=True,
+        )
+    if amount > available:
+        note = f" ({format_money_tr(pending)} onay bekleyen iade talebinde)" if pending else ""
         raise FinanceRuleError(
             "exceeds_credit",
-            f"En fazla {format_money_tr(credit)} iade edilebilir.",
+            f"En fazla {format_money_tr(available)} iade edilebilir{note}.",
             field="amount",
         )
     return reason, cash_account
@@ -148,10 +187,52 @@ async def request_if_ruled(
         is None
     ):
         return None
+    # A-FN-04: hesapta açık iade talebi varsa ikincisi açılmaz. Hesap önce kilitlenir:
+    # eşzamanlı ikinci istek ilkinin talebini görür; kısmi benzersiz dizin son güvence.
+    await ledger.lock_accounts(session, [account.id])
+    open_request = await session.scalar(pending_requests_query(account.id).limit(1))
+    if open_request is not None:
+        raise _duplicate(open_request.number)
     await _validate(
         session, account, amount=amount, day=day, cash_account_id=cash_account_id,
         reason=reason, today=today,
     )  # fmt: skip
+    try:
+        async with session.begin_nested():
+            return await _open_request(
+                session, site, account, amount=amount, day=day,
+                cash_account_id=cash_account_id, reason=reason, requester=requester,
+                today=today, now=now,
+            )  # fmt: skip
+    except IntegrityError as exc:
+        if "uq_approval_requests_open_refund" not in str(exc.orig):
+            raise
+        raise _duplicate(None) from exc
+
+
+def _duplicate(number: int | None) -> FinanceRuleError:
+    which = f" (#{number})" if number is not None else ""
+    return FinanceRuleError(
+        "refund_already_requested",
+        f"Bu hesap için onay bekleyen bir iade talebi var{which}. Aynı iadeyi yeniden talep "
+        "etmek yerine o talebin sonuçlanmasını bekleyin ya da talebi geri çekin.",
+        conflict=True,
+    )
+
+
+async def _open_request(
+    session: AsyncSession,
+    site: Site,
+    account: LedgerAccount,
+    *,
+    amount: Decimal,
+    day: date,
+    cash_account_id: uuid.UUID,
+    reason: str,
+    requester: Person,
+    today: date,
+    now: datetime,
+) -> ApprovalRequest:
     return await approvals_svc.request_approval(
         session,
         site,
@@ -172,7 +253,7 @@ async def request_if_ruled(
                 "reason": reason,
             },
             amount=amount,
-            subject_type="ledger_accounts",
+            subject_type=SUBJECT_TYPE,
             subject_id=account.id,
         ),
         requester=requester,

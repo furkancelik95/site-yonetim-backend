@@ -13,24 +13,30 @@ from typing import Any
 from sqlalchemy import Select, and_, case, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from site_yonetim.domain.approvals import OPEN_STATUSES
 from site_yonetim.domain.charging.periods import YearMonth
 from site_yonetim.domain.finance import ChargeRunStatus
 from site_yonetim.domain.money import EPSILON, ZERO
 from site_yonetim.domain.text import tr_lower
 from site_yonetim.models import (
     AccountBalance,
+    AdHocCharge,
     Block,
     Charge,
+    ChargeAdjustment,
     ChargeLine,
     ChargeRun,
+    DemandLetter,
     LedgerAccount,
     LedgerEntry,
     Payment,
     PaymentAllocation,
+    PaymentPlan,
     Period,
     Person,
     Unit,
 )
+from site_yonetim.models.approvals import ApprovalRequest
 
 
 def _like(value: str) -> str:
@@ -121,9 +127,10 @@ class StatementLine:
 
 
 async def statement(
-    session: AsyncSession, account_id: uuid.UUID, *, offset: int, limit: int
+    session: AsyncSession, account_id: uuid.UUID, *, offset: int, limit: int | None
 ) -> tuple[list[StatementLine], int]:
     """Hareketler en yeni üstte; her satırda o satırdan sonraki bakiye (yürüyen bakiye).
+    `limit=None`: tüm hareketler (PDF ekstre; çağıran üst sınırı `total` ile denetler).
 
     İlk satırın yürüyen bakiyesi = güncel bakiye. Hesap SQL pencere fonksiyonuyla yapılır.
     """
@@ -297,13 +304,64 @@ async def get_payment(session: AsyncSession, payment_id: uuid.UUID) -> Payment |
 
 
 def payments_query(
-    *, account_id: uuid.UUID | None, date_from: date | None, date_to: date | None
+    *,
+    account_id: uuid.UUID | None,
+    date_from: date | None,
+    date_to: date | None,
+    receipt_group_id: uuid.UUID | None = None,
 ) -> Select[Payment]:
     query = select(Payment)
     if account_id is not None:
         query = query.where(Payment.ledger_account_id == account_id)
+    if receipt_group_id is not None:
+        query = query.where(Payment.receipt_group_id == receipt_group_id)
     if date_from is not None:
         query = query.where(Payment.date >= date_from)
     if date_to is not None:
         query = query.where(Payment.date <= date_to)
     return query.order_by(Payment.date.desc(), Payment.created_at.desc(), Payment.id.desc())
+
+
+# --- Hesaba bağlı bekleyen onaylar (A-FN-01) ------------------------------------------------
+
+
+def pending_approvals_query(account_id: uuid.UUID) -> Select[ApprovalRequest]:
+    """Cari hesaba bağlı, sonuçlanmamış (bekleyen ya da revizyondaki) onay talepleri — en yeni
+    üstte. Talep modül kaydına bağlıdır (`subject_type/id`); hesap şu kayıtlardan bulunur: iade
+    (hesabın kendisi), ödeme planı, dönem dışı ücret, ihtarname, tahakkuk satır düzeltmesi.
+    Alt sorgular ilişkisizdir (IN): site kapsamı süzgeci bağlantıyı koparmaz."""
+
+    def subject(table: str, ids: Select[uuid.UUID]) -> Any:
+        return and_(ApprovalRequest.subject_type == table, ApprovalRequest.subject_id.in_(ids))
+
+    return (
+        select(ApprovalRequest)
+        .where(
+            ApprovalRequest.status.in_([s.value for s in OPEN_STATUSES]),
+            or_(
+                and_(
+                    ApprovalRequest.subject_type == "ledger_accounts",
+                    ApprovalRequest.subject_id == account_id,
+                ),
+                subject(
+                    "payment_plans",
+                    select(PaymentPlan.id).where(PaymentPlan.account_id == account_id),
+                ),
+                subject(
+                    "ad_hoc_charges",
+                    select(AdHocCharge.id).where(AdHocCharge.account_id == account_id),
+                ),
+                subject(
+                    "demand_letters",
+                    select(DemandLetter.id).where(DemandLetter.account_id == account_id),
+                ),
+                subject(
+                    "charge_adjustments",
+                    select(ChargeAdjustment.id).where(
+                        ChargeAdjustment.ledger_account_id == account_id
+                    ),
+                ),
+            ),
+        )
+        .order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id.desc())
+    )
