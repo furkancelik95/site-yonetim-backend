@@ -38,7 +38,7 @@ from site_yonetim.api.v1.structure import (
 from site_yonetim.core.errors import ApiError, ForbiddenError, NotFoundError
 from site_yonetim.domain.access import Permission
 from site_yonetim.domain.approvals import ActionType
-from site_yonetim.domain.invitations import HouseholdStatus
+from site_yonetim.domain.invitations import HouseholdStatus, SiteLifecycle
 from site_yonetim.domain.modules import ModuleKey
 from site_yonetim.domain.security import PackageStatus
 from site_yonetim.domain.structure import (
@@ -296,14 +296,17 @@ async def update_attributes(
 ) -> Written[UnitDetail]:
     """Yalnız gönderilen alanlar değişir. Kapanmış döneme düşen tarih 422 `period_locked`;
     ileri tarih planlanır (`applied=false`) ve tarihi gelince uygulanır. Geçmiş tahakkuk
-    değişmez."""
+    değişmez. Kurulumdaki sitede (C-09) ilk değer geçmiş tarihli girilebilir (yalnız kapanmış
+    dönem sınırı)."""
     unit, _, _ = await _load_unit(ctx, unit_id)
     data = body.model_dump(exclude_unset=True)
     effective = data.pop("effective_from")
     try:
-        check_effective_date(
-            effective, await svc.earliest_effective(ctx.session, today), "effective_from"
+        floor = await svc.attribute_effective_floor(
+            ctx.session, today, in_setup=ctx.site.lifecycle_status == SiteLifecycle.SETUP.value
         )
+        if floor is not None:
+            check_effective_date(effective, floor, "effective_from")
         if ("land_share_numerator" in data) != ("land_share_denominator" in data):
             raise StructureRuleError(
                 "land_share_incomplete",
@@ -487,6 +490,15 @@ class ShareGapOut(UnitRefOut):
     total: str = Field(description='malik hisse toplamı, "50.00"')
 
 
+class LandShareIssueOut(UnitRefOut):
+    issue: Literal["missing", "denominator_mismatch"] = Field(
+        description="missing: pay/payda yok · denominator_mismatch: payda sitedeki en sık "
+        "paydadan farklı"
+    )
+    land_share_numerator: int | None
+    land_share_denominator: int | None
+
+
 class StructureSummaryOut(BaseModel):
     unit_count: int
     active_unit_count: int
@@ -498,6 +510,10 @@ class StructureSummaryOut(BaseModel):
     units_without_owner: list[UnitRefOut]
     units_shares_incomplete: list[ShareGapOut]
     common_area_count: int
+    land_share_issues: list[LandShareIssueOut] = Field(
+        description="A-ST-02: arsa payı sorunlu bölümler (blok/no sırasıyla ilk 100)"
+    )
+    land_share_issue_count: int = Field(description="arsa payı sorunlu bölümlerin tamamı")
 
 
 @router.get("/structure/summary", summary="Yapı özeti ve uyarılar")
@@ -519,6 +535,17 @@ async def structure_summary(ctx: UnitsRead, today: TodayDep) -> StructureSummary
             for u in s.units_shares_incomplete
         ],
         common_area_count=s.common_area_count,
+        land_share_issues=[
+            LandShareIssueOut(
+                id=u.id,
+                display_name=u.display_name,
+                issue=u.issue,  # type: ignore[arg-type]
+                land_share_numerator=u.numerator,
+                land_share_denominator=u.denominator,
+            )
+            for u in s.land_share_issues
+        ],
+        land_share_issue_count=s.land_share_issue_count,
     )
 
 

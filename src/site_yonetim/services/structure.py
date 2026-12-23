@@ -35,6 +35,7 @@ from site_yonetim.domain.structure import (
     owner_occupant_close_from,
     reference_base,
     reference_code,
+    setup_effective_floor,
 )
 from site_yonetim.domain.text import tr_lower
 from site_yonetim.models import (
@@ -590,6 +591,16 @@ async def earliest_effective(session: AsyncSession, today: date) -> date:
     return earliest_effective_date(today, await closed_months(session))
 
 
+async def attribute_effective_floor(
+    session: AsyncSession, today: date, *, in_setup: bool
+) -> date | None:
+    """Öznitelik yürürlük tarihinin alt sınırı: canlı sitede içinde bulunulan ay başı (kapalı
+    aylar atlanır); kurulumdaki sitede (C-09) yalnız kapanmış son dönemden sonrası."""
+    if in_setup:
+        return setup_effective_floor(await closed_months(session))
+    return await earliest_effective(session, today)
+
+
 def _attr_text(name: str, value: Any) -> Any:
     """Değeri geçmişte saklanacak JSON biçimine çevirir (m² metin, kimlik metin)."""
     if value is None:
@@ -703,6 +714,21 @@ class ShareGap:
     total: Decimal
 
 
+@dataclass(frozen=True, slots=True)
+class LandShareIssue:
+    """Arsa payı sorunlu bölüm (A-ST-02): `missing` pay/payda girilmemiş · `denominator_mismatch`
+    paydası sitedeki en sık paydadan farklı."""
+
+    id: uuid.UUID
+    display_name: str
+    issue: str
+    numerator: int | None
+    denominator: int | None
+
+
+LAND_SHARE_ISSUE_LIMIT = 100
+
+
 @dataclass(slots=True)
 class StructureSummary:
     unit_count: int = 0
@@ -714,6 +740,8 @@ class StructureSummary:
     units_without_owner: list[UnitRef] = field(default_factory=list)
     units_shares_incomplete: list[ShareGap] = field(default_factory=list)
     common_area_count: int = 0
+    land_share_issues: list[LandShareIssue] = field(default_factory=list)  # ilk 100
+    land_share_issue_count: int = 0
 
     @property
     def land_share_mismatch(self) -> bool:
@@ -787,7 +815,45 @@ async def structure_summary(session: AsyncSession, today: date) -> StructureSumm
             summary.units_without_owner.append(UnitRef(unit_id, name))
         else:
             summary.units_shares_incomplete.append(ShareGap(unit_id, name, Decimal(total)))
+    await _land_share_issues(session, summary)
     return summary
+
+
+async def _land_share_issues(session: AsyncSession, summary: StructureSummary) -> None:
+    """Arsa payı sorunlu etkin bölümler (A-ST-02): sayı tümü, liste ilk 100 (blok/no sırası)."""
+    missing = or_(Unit.land_share_numerator.is_(None), Unit.land_share_denominator.is_(None))
+    denominator = summary.land_share_denominator
+    problem = (
+        or_(missing, Unit.land_share_denominator != denominator)
+        if denominator is not None
+        else missing
+    )
+    summary.land_share_issue_count = (
+        await session.scalar(select(func.count()).select_from(Unit).where(Unit.is_active, problem))
+        or 0
+    )
+    if not summary.land_share_issue_count:
+        return
+    rows = await session.execute(
+        select(
+            Unit.id, Unit.number, Block.name, Unit.land_share_numerator,
+            Unit.land_share_denominator,
+        )
+        .join(Block, and_(Block.id == Unit.block_id, Block.site_id == Unit.site_id))
+        .where(Unit.is_active, problem)
+        .order_by(Block.sort_order, Block.name, func.length(Unit.number), Unit.number)
+        .limit(LAND_SHARE_ISSUE_LIMIT)
+    )  # fmt: skip
+    for unit_id, number, block_name, numerator, denom in rows:
+        summary.land_share_issues.append(
+            LandShareIssue(
+                unit_id,
+                f"{block_name}-{number}" if block_name else number,
+                "missing" if numerator is None or denom is None else "denominator_mismatch",
+                numerator,
+                denom,
+            )
+        )
 
 
 # --- Toplu düzenleme (YAP-02: tip, kullanım, durum) ------------------------------------
