@@ -329,12 +329,19 @@ Hesaplanan: `name` = `"MM/YYYY"`, `first_day`, `last_day`.
 |---|---|---|
 | fiscal_year | INT | |
 | name | TEXT | |
-| status | TEXT | `draft` · `notified` (tebliğ edildi) · `finalized` (kesinleşti) · `superseded` |
+| status | TEXT | `draft` · `notified` (tebliğ edildi) · `finalized` (kesinleşti) · `superseded` · `rejected` (B-IP-04) |
 | notified_on | DATE NULL | |
 | objection_deadline | DATE NULL | tebliğ + 7 gün |
 | finalized_on | DATE NULL | |
+| start_month | INT | 1–12, varsayılan 1. C-10: yıl ortasında başlayan sitede ilk kesim ayı |
+| version | INT | ≥ 1, varsayılan 1. B-IP-03 revizyon sürümü |
+| previous_plan_id | UUID NULL → budget_plans | revize edilen önceki sürüm; **benzersiz** (bir sürümün tek revizyonu) |
+| rejected_on | DATE NULL | |
+| rejection_reason | TEXT NULL | `mistake` (sehven) · `wrong_entry` (yanlış giriş) · `resident_objection` (sakin itirazı) · `other`; `status = rejected` ⇔ dolu |
+| rejection_note | TEXT NULL | red açıklaması (3–500, zorunlu) |
 
-Hesaplanan: `total_annual_amount` = kalemlerin `annual_amount` toplamı.
+Hesaplanan: `total_annual_amount` = kalemlerin `annual_amount` toplamı; `next_plan_id` =
+`previous_plan_id`'si bu proje olan sürüm.
 
 ### `budget_items` [K] — işletme projesi kalemi
 | Sütun | Tip | Not |
@@ -626,7 +633,9 @@ Hiçbiri silinmez. Hepsi (oy tablosu hariç) denetim kaydında.
 | description | TEXT | 3–200. **Sakinler bu metni görür** |
 | amount | NUMERIC(18,2) | > 0 (ters kayıtta negatif) |
 | date | DATE | belge tarihi. Gelecekte olamaz |
-| vendor | TEXT NULL | tedarikçi (≤ 100) |
+| vendor | TEXT NULL | tedarikçi (≤ 100); kart seçildiyse kartın adı |
+| vendor_id | UUID NULL → vendors | B-GD-03 tedarikçi kartı (isteğe bağlı) |
+| contract_id | UUID NULL → contracts | B-GD-05 sözleşme; karta bağlı sözleşmede `vendor_id` onunla aynı |
 | document_number | TEXT NULL | fatura no (≤ 50) |
 | note | TEXT NULL | (≤ 500) |
 | stored_file_id | UUID NULL → stored_files | fatura görüntüsü |

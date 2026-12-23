@@ -3,6 +3,10 @@
 Gider ile ödeme ayrıdır: fatura gelince gider yazılır, parası çıkınca ödendi işaretlenir ve
 **aynı transaction'da** kasadan çıkış hareketi yazılır. Gider silinmez; düzeltme eksi tutarlı
 kayıttır (orijinal ödenmişse para kasaya geri girer).
+
+Tedarikçi kartı ve sözleşme bağı (B-GD-03, B-GD-05) isteğe bağlıdır: kart seçilirse `vendor`
+metni kartın adı olur (eski serbest metin alanı okunmaya devam eder); sözleşme seçilirse
+tedarikçi sözleşmenin kartıyla tutarlı olmalı, boşsa sözleşmeden dolar.
 """
 
 import uuid
@@ -10,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import ColumnElement, Select, and_, case, extract, func, select
+from sqlalchemy import ColumnElement, Select, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from site_yonetim.db.tenancy import current_scope
@@ -34,12 +38,14 @@ from site_yonetim.domain.charging.periods import YearMonth
 from site_yonetim.domain.files import check_document
 from site_yonetim.domain.finance import FinanceRuleError
 from site_yonetim.models import (
+    Contract,
     Expense,
     ExpenseCategory,
     Period,
     PurchaseQuote,
     PurchaseReceipt,
     StoredFile,
+    Vendor,
     VendorInvoice,
 )
 from site_yonetim.services import cash, period_lock
@@ -72,6 +78,55 @@ class NewExpense:
     cash_account_id: uuid.UUID | None = None
     # Daha önce kaydedilmiş belge (ör. tedarikçi faturası görüntüsü — satın alma "ödendi")
     stored_file_id: uuid.UUID | None = None
+    vendor_id: uuid.UUID | None = None  # tedarikçi kartı (B-GD-03)
+    contract_id: uuid.UUID | None = None  # sözleşme (B-GD-05)
+
+
+@dataclass(frozen=True, slots=True)
+class Counterparty:
+    vendor_id: uuid.UUID | None
+    contract_id: uuid.UUID | None
+    vendor: str | None  # gider satırındaki metin
+
+
+async def counterparty(
+    session: AsyncSession,
+    *,
+    vendor: str | None,
+    vendor_id: uuid.UUID | None,
+    contract_id: uuid.UUID | None,
+) -> Counterparty:
+    """Tedarikçi kartı / sözleşme doğrulaması (B-GD-03, B-GD-05).
+
+    - Kart verilirse bu sitede olmalı; gider metni kartın adı olur.
+    - Sözleşme verilirse bu sitede olmalı. Sözleşme bir karta bağlıysa seçilen kart onunla aynı
+      olmalı; kart seçilmediyse sözleşmenin kartı kullanılır. Metin yoksa sözleşmenin firması.
+    """
+    contract = None
+    if contract_id is not None:
+        contract = await session.scalar(select(Contract).where(Contract.id == contract_id))
+        if contract is None:
+            raise FinanceRuleError(
+                "contract_not_found", "Sözleşme bulunamadı.", field="contract_id"
+            )
+        if contract.vendor_id is not None:
+            if vendor_id is not None and vendor_id != contract.vendor_id:
+                raise FinanceRuleError(
+                    "vendor_contract_mismatch",
+                    f"Seçilen sözleşme {contract.vendor} tedarikçisine bağlı; tedarikçi olarak "
+                    "sözleşmenin firmasını seçin ya da tedarikçiyi boş bırakın.",
+                    field="vendor_id",
+                )
+            vendor_id = contract.vendor_id
+    text = clip(vendor, VENDOR_MAX)
+    if vendor_id is not None:
+        name = await session.scalar(select(Vendor.name).where(Vendor.id == vendor_id))
+        if name is None:
+            raise FinanceRuleError("vendor_not_found", "Tedarikçi bulunamadı.", field="vendor_id")
+        text = clip(name, VENDOR_MAX)
+    elif contract is not None and text is None:
+        text = clip(contract.vendor, VENDOR_MAX)
+    return Counterparty(vendor_id, contract.id if contract else None, text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +166,9 @@ async def create(
     file_kind = file_name = None
     if document is not None:  # önce doğrula: reddedilen dosya diske hiç yazılmaz
         file_name, file_kind = check_document(document.name, document.data)
+    party = await counterparty(
+        session, vendor=data.vendor, vendor_id=data.vendor_id, contract_id=data.contract_id
+    )
     period = await _period(session, data.day)
 
     stored_file_id = data.stored_file_id
@@ -138,7 +196,7 @@ async def create(
         await session.flush()
         stored_file_id = file_id
 
-    vendor = clip(data.vendor, VENDOR_MAX)
+    vendor = party.vendor
     expense = Expense(
         id=uuid.uuid7(),
         expense_category_id=data.expense_category_id,
@@ -147,6 +205,8 @@ async def create(
         amount=data.amount,
         date=data.day,
         vendor=vendor,
+        vendor_id=party.vendor_id,
+        contract_id=party.contract_id,
         document_number=clip(data.document_number, DOCUMENT_MAX),
         note=clip(data.note, NOTE_MAX),
         stored_file_id=stored_file_id,
@@ -228,6 +288,8 @@ async def reverse(
         amount=-expense.amount,
         date=today,
         vendor=expense.vendor,
+        vendor_id=expense.vendor_id,
+        contract_id=expense.contract_id,
         document_number=expense.document_number,
         note=text_reason,
         reversal_of_id=expense.id,
@@ -253,17 +315,57 @@ def realized() -> ColumnElement[bool]:
     return and_(Expense.is_reversed.is_(False), Expense.reversal_of_id.is_(None))
 
 
-def _filters(year: int | None, category_id: uuid.UUID | None) -> list[ColumnElement[bool]]:
-    conditions: list[ColumnElement[bool]] = []
-    if year is not None:
-        conditions.append(extract("year", Expense.date) == year)
-    if category_id is not None:
-        conditions.append(Expense.expense_category_id == category_id)
-    return conditions
+@dataclass(frozen=True, slots=True)
+class ExpenseFilter:
+    """Liste, özet ve Excel süzgeci (A-FN-06): yıl, ay (yılla), tarih aralığı, kategori, kart."""
+
+    year: int | None = None
+    month: int | None = None
+    date_from: date | None = None
+    date_to: date | None = None
+    category_id: uuid.UUID | None = None
+    vendor_id: uuid.UUID | None = None
+    contract_id: uuid.UUID | None = None
+
+    def check(self) -> ExpenseFilter:
+        if self.month is not None and self.year is None:
+            raise FinanceRuleError(
+                "month_without_year", "Ay süzgeci için yıl da seçin.", field="month"
+            )
+        if self.month is not None and not 1 <= self.month <= 12:
+            raise FinanceRuleError("invalid_month", "Ay 1 ile 12 arasında olmalı.", field="month")
+        if self.date_from and self.date_to and self.date_from > self.date_to:
+            raise FinanceRuleError(
+                "invalid_range",
+                "Bitiş tarihi başlangıç tarihinden önce olamaz.",
+                field="date_to",
+            )
+        return self
+
+    def conditions(self) -> list[ColumnElement[bool]]:
+        conditions: list[ColumnElement[bool]] = []
+        if self.year is not None and self.month is not None:
+            first = YearMonth(self.year, self.month)
+            conditions.append(Expense.date >= first.first_day)
+            conditions.append(Expense.date < first.next().first_day)
+        elif self.year is not None:
+            conditions.append(Expense.date >= date(self.year, 1, 1))
+            conditions.append(Expense.date < date(self.year + 1, 1, 1))
+        if self.date_from is not None:
+            conditions.append(Expense.date >= self.date_from)
+        if self.date_to is not None:
+            conditions.append(Expense.date <= self.date_to)
+        if self.category_id is not None:
+            conditions.append(Expense.expense_category_id == self.category_id)
+        if self.vendor_id is not None:
+            conditions.append(Expense.vendor_id == self.vendor_id)
+        if self.contract_id is not None:
+            conditions.append(Expense.contract_id == self.contract_id)
+        return conditions
 
 
-def list_query(*, year: int | None, category_id: uuid.UUID | None, paid: str) -> Select[Expense]:
-    query = select(Expense).where(*_filters(year, category_id))
+def list_query(filters: ExpenseFilter, *, paid: str) -> Select[Expense]:
+    query = select(Expense).where(*filters.conditions())
     if paid == "paid":
         query = query.where(Expense.paid_on.is_not(None))
     elif paid == "unpaid":
@@ -287,11 +389,9 @@ class Summary:
     by_category: list[CategoryTotal]
 
 
-async def summary(
-    session: AsyncSession, *, year: int | None, category_id: uuid.UUID | None
-) -> Summary:
+async def summary(session: AsyncSession, filters: ExpenseFilter) -> Summary:
     """Toplamlar veritabanında; geri alınan ve düzeltme kayıtları toplama girmez."""
-    conditions = [*_filters(year, category_id), realized()]
+    conditions = [*filters.conditions(), realized()]
     unpaid = Expense.paid_on.is_(None)
     row = (
         await session.execute(

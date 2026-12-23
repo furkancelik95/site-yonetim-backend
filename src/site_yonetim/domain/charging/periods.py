@@ -1,5 +1,6 @@
 """Dönem, kalem tutarı ve kesim takvimi — saf (docs/04 §3, §7.2)."""
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -50,22 +51,48 @@ class YearMonth:
         return format_period_tr(self.year, self.month)
 
 
-def period_amount(annual_amount: Decimal, frequency: Frequency, month: int = 1) -> Decimal:
+def charge_months(frequency: Frequency, start_month: int = 1) -> tuple[int, ...]:
+    """Mali yıl içinde kalemin kesildiği aylar (docs/04 §3; C-10 başlangıç ayı).
+
+    Proje yıl ortasında başlıyorsa (`start_month`) başlangıçtan önceki aylarda kesim yoktur:
+    aylık kalem başlangıç ayından Aralık'a, üç aylık kalem başlangıç ayı + sonraki çeyrek
+    başları (Nisan, Temmuz, Ekim), yıllık ve tek seferlik kalem başlangıç ayında kesilir.
+    `start_month = 1` eski takvimin aynısıdır.
+    """
+    match frequency:
+        case Frequency.MONTHLY:
+            return tuple(range(start_month, 13))
+        case Frequency.QUARTERLY:
+            return tuple(sorted({start_month} | {q for q in QUARTER_MONTHS if q > start_month}))
+        case _:
+            return (start_month,)
+
+
+def period_amount(
+    annual_amount: Decimal, frequency: Frequency, month: int = 1, start_month: int = 1
+) -> Decimal:
     """Kalemin `month` ayındaki kesim tutarı (docs/04 §3; Yazılım Dokümanı §8.18 — D-5).
 
-    Yıllık tutar dönemlere `distribute` ile bölünür; kuruş farkı en büyük kalan yöntemiyle ilk
-    dönemlere gider, **yıllık toplam her zaman korunur**: 1.000 TL/yıl → Ocak–Nisan 83,34,
-    Mayıs–Aralık 83,33 (toplam 1.000,00). Üç aylıkta dilim çeyreğin sırasıdır.
+    Yıllık tutar kesim aylarına (`charge_months`) `distribute` ile bölünür; kuruş farkı en büyük
+    kalan yöntemiyle ilk dönemlere gider, **yıllık toplam her zaman korunur**: 1.000 TL/yıl →
+    Ocak–Nisan 83,34, Mayıs–Aralık 83,33 (toplam 1.000,00). Üç aylıkta dilim çeyreğin sırasıdır.
+    Yıl ortası başlangıçta (C-10) yıllık tutar başlangıç ayından yıl sonuna kalan aylara bölünür:
+    60.000 TL, Temmuz başlangıç → ayda 10.000.
     """
-    if frequency is Frequency.MONTHLY:
-        return distribute(annual_amount, [Decimal(1)] * 12)[month - 1]
-    if frequency is Frequency.QUARTERLY:
-        return distribute(annual_amount, [Decimal(1)] * 4)[(month - 1) // 3]
+    if frequency in (Frequency.MONTHLY, Frequency.QUARTERLY):
+        months = charge_months(frequency, start_month)
+        parts = distribute(annual_amount, [Decimal(1)] * len(months))
+        return parts[max(bisect_right(months, month) - 1, 0)]
     return annual_amount
 
 
 def is_item_due(
-    frequency: Frequency, period: YearMonth, *, fiscal_year: int, charged_before: bool
+    frequency: Frequency,
+    period: YearMonth,
+    *,
+    fiscal_year: int,
+    charged_before: bool,
+    start_month: int = 1,
 ) -> bool:
     """Kalem bu dönemin kesimine girer mi? (karar: Furkan, 30.09.2026 — docs/04 §3)
 
@@ -73,14 +100,22 @@ def is_item_due(
     - üç aylık: Ocak, Nisan, Temmuz, Ekim
     - yıllık: projenin mali yılının Ocak'ı
     - tek seferlik: o kalemin geçerli (ters kaydı alınmamış) bir kesimi yoksa — bir kez
+
+    C-10: mali yılın başlangıç ayından önceki dönemlerinde hiçbir kalem kesilmez; üç aylık ve
+    yıllık takvim `charge_months`'a göre kayar. Başlangıç ayı yalnız projenin mali yılında
+    geçerlidir (docs/12).
     """
+    in_year = period.year == fiscal_year
+    if in_year and period.month < start_month:
+        return False
     match frequency:
         case Frequency.MONTHLY:
             return True
         case Frequency.QUARTERLY:
-            return period.month in QUARTER_MONTHS
+            months = charge_months(frequency, start_month) if in_year else QUARTER_MONTHS
+            return period.month in months
         case Frequency.YEARLY:
-            return period == YearMonth(fiscal_year, 1)
+            return period == YearMonth(fiscal_year, start_month)
         case Frequency.ONE_TIME:
             return not charged_before
 
@@ -102,6 +137,25 @@ def due_date_for(charge_date: date, due_day: int = DEFAULT_DUE_DAY) -> date:
         nxt = YearMonth.of(charge_date).next()
         due = date(nxt.year, nxt.month, due_day)
     return due
+
+
+def default_due_date(charge_date: date, due_day: int, today: date) -> tuple[date, date | None]:
+    """Varsayılan son ödeme tarihi; bugünden önceye düşerse ileri alınır (C-11).
+
+    Vade günü kuralı (K25) bugünden itibaren uygulanır: bu ayın `due_day`'i geçtiyse sonraki
+    ayın aynı günü. Geçmiş dönemi sonradan kesen yönetici borçları doğuştan "vadesi geçmiş"
+    yazmaz. İkinci değer ileri alındıysa asıl (geçmişte kalan) varsayılan tarihtir."""
+    due = due_date_for(charge_date, due_day)
+    if due >= today:
+        return due, None
+    return due_date_for(max(today, charge_date), due_day), due
+
+
+def due_shift_note(original: date, shifted: date) -> str:
+    return (
+        f"Varsayılan son ödeme tarihi {format_date_tr(original)} bugünden önce kaldığı için vade "
+        f"günü kuralıyla {format_date_tr(shifted)} tarihine alındı."
+    )
 
 
 def default_dates(period: YearMonth, due_day: int = DEFAULT_DUE_DAY) -> tuple[date, date]:

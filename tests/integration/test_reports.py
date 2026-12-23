@@ -155,7 +155,7 @@ def workbook(response: httpx2.Response) -> openpyxl.Workbook:
 async def test_report_export_has_three_sheets(report: World) -> None:
     await expense(report, "400.00", "2026-06-10", paid=True)
     book = workbook(await report.get("/reports/income-expense/export.xlsx", params={"year": 2026}))
-    assert book.sheetnames == ["Özet", "Kategori", "İşletme Projesi"]
+    assert book.sheetnames == ["Özet", "Kategori", "İşletme Projesi", "Aylık Kategori"]
     summary = book["Özet"]
     assert summary["A7"].value == "06/2026"
     assert summary["C7"].value == 400

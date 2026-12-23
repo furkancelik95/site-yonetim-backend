@@ -65,6 +65,7 @@ async def allocated_to(w: World, entry_id: uuid.UUID) -> Decimal:
 
 async def test_k25_vade_ayin_10u_ve_parametre(world: World) -> None:
     w = world
+    w.set_today(date(2026, 6, 5))  # vade bugünden önce değil (geçmişteyse ileri alınır — C-11)
     await finalized_plan(w)
     preview = (await w.get("/charge-runs/preview", params={"charge_date": "2026-06-01"})).json()
     assert preview["due_date"] == "2026-06-10"
@@ -81,6 +82,7 @@ async def test_k25_onizleme_vadesi_kesimden_once_dusmez(world: World) -> None:
     """Test raporu #15: vade dönemin `due_day`'i; tahakkuk tarihinden önceye düşerse sonraki
     ayın aynı günü — "+14 gün" ya da "bugün" değil."""
     w = world
+    w.set_today(date(2026, 6, 5))  # vade bugünden önce değil (geçmişteyse ileri alınır — C-11)
     await finalized_plan(w)
     cases = {"2026-06-15": "2026-07-10", "2026-06-10": "2026-06-10", "2026-06-09": "2026-06-10"}
     for charge_date, due in cases.items():

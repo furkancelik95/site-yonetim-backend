@@ -134,6 +134,8 @@ class ItemData:
     scope_block_ids: frozenset[uuid.UUID] = frozenset()
     scope_unit_type_ids: frozenset[uuid.UUID] = frozenset()
     scope_usage: str | None = None
+    # C-10: projenin mali yılındaki başlangıç ayı — yıllık tutar kalan aylara bölünür (1 = Ocak)
+    start_month: int = 1
     # Aidat kuralı alanları (işletme projesi kaleminde boş):
     source: ItemSource = ItemSource.BUDGET_ITEM
     pool: Decimal | None = None  # dönem tutarı hazırsa (kuralın "dağıtılacak toplam"ı)
@@ -580,7 +582,12 @@ class _Engine:
         pool = (
             item.pool
             if item.pool is not None
-            else period_amount(item.annual_amount, item.frequency, self.data.charge_date.month)
+            else period_amount(
+                item.annual_amount,
+                item.frequency,
+                self.data.charge_date.month,
+                item.start_month,
+            )
         )
         scoped = self.in_scope(item, units)
         if not scoped:

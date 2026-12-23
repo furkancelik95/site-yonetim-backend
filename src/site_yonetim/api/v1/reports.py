@@ -17,7 +17,7 @@ from site_yonetim.api.deps import SiteContext, TodayDep, require_permission
 from site_yonetim.api.schemas import Money
 from site_yonetim.domain.access import Permission
 from site_yonetim.domain.money import ZERO
-from site_yonetim.domain.reports import percent
+from site_yonetim.domain.reports import CategoryShare, percent
 from site_yonetim.domain.text import format_period_tr
 from site_yonetim.models.audit import AuditAction, record
 from site_yonetim.services import exports
@@ -28,20 +28,34 @@ ReportsRead = Annotated[SiteContext, Depends(require_permission(Permission.FINAN
 Year = Annotated[int | None, Query(ge=2000, le=2100, description="boşsa bu yıl")]
 
 
-class MonthOut(BaseModel):
-    month: int
-    period: str = Field(description="`09/2026`")
-    income: Money
-    expense: Money
-    difference: Money
-
-
 class CategoryOut(BaseModel):
     category_id: uuid.UUID
     name: str
     amount: Money
     count: int
     share: str = Field(description="pay %, metin (`25.00`)")
+
+    @classmethod
+    def of(cls, c: CategoryShare) -> CategoryOut:
+        return cls(
+            category_id=c.category_id,
+            name=c.name,
+            amount=c.amount,
+            count=c.count,
+            share=f"{c.share:.2f}",
+        )
+
+
+class MonthOut(BaseModel):
+    month: int
+    period: str = Field(description="`09/2026`")
+    income: Money
+    expense: Money
+    difference: Money
+    categories: list[CategoryOut] = Field(
+        default_factory=list,
+        description="A-BG-02: o ayın gider kategorileri (pay % ay içinde), büyükten küçüğe",
+    )
 
 
 class BudgetLineOut(BaseModel):
@@ -93,19 +107,11 @@ async def income_expense(ctx: ReportsRead, today: TodayDep, year: Year = None) -
                 income=m.income,
                 expense=m.expense,
                 difference=m.difference,
+                categories=[CategoryOut.of(c) for c in report.month_categories.get(m.month, [])],
             )
             for m in report.months
         ],
-        categories=[
-            CategoryOut(
-                category_id=c.category_id,
-                name=c.name,
-                amount=c.amount,
-                count=c.count,
-                share=f"{c.share:.2f}",
-            )
-            for c in report.categories
-        ],
+        categories=[CategoryOut.of(c) for c in report.categories],
         budget_plan=PlanRef(id=plan.id, name=plan.name, status=plan.status) if plan else None,
         budget=[
             BudgetLineOut(
@@ -126,7 +132,7 @@ async def income_expense(ctx: ReportsRead, today: TodayDep, year: Year = None) -
 
 @router.get(
     "/income-expense/export.xlsx",
-    summary="Gelir–gider raporu Excel (Özet, Kategori, İşletme Projesi)",
+    summary="Gelir–gider raporu Excel (Özet, Kategori, İşletme Projesi, Aylık Kategori)",
     response_class=Response,
     responses={200: {"content": {exports.XLSX_MEDIA_TYPE: {}}}},
 )
@@ -137,6 +143,11 @@ async def income_expense_export(ctx: ReportsRead, today: TodayDep, year: Year = 
         [(m.month, m.income, m.expense, m.difference) for m in report.months],
         [(c.name, c.amount, c.count, c.share) for c in report.categories],
         [(b.name, b.budgeted, b.actual, b.difference, b.usage, b.is_over) for b in report.budget],
+        [
+            (month, c.name, c.amount, c.count, c.share)
+            for month, items in sorted(report.month_categories.items())
+            for c in items
+        ],
     )
     record(
         ctx.session,

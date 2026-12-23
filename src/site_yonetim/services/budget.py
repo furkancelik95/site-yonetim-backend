@@ -2,6 +2,10 @@
 
 Kalemler yalnız taslakta değişir. Tebliğ → 7 gün itiraz → kesinleşme; yenisi kesinleşince
 eskisi `superseded` olur. Kesinleşmiş proje değiştirilemez (İİK m.68 belgesi).
+
+Red (B-IP-04): taslak ya da tebliğ edilmiş proje gerekçeyle reddedilir. Revizyon (B-IP-03):
+kesinleşmiş ya da reddedilmiş proje revize edilince yeni sürüm açılır, kalemler kopyalanır,
+süreç taslaktan baştan başlar. Eski sürüm ve ondan kesilmiş tahakkuklar yerinde kalır.
 """
 
 import uuid
@@ -11,15 +15,30 @@ from datetime import date
 from decimal import Decimal
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from site_yonetim.domain.charging.budget import check_finalize, check_notify, ensure_editable
-from site_yonetim.domain.finance import BudgetStatus, FinanceRuleError, Frequency, ScopeKind
+from site_yonetim.domain.charging.budget import (
+    check_finalize,
+    check_notify,
+    check_reject,
+    check_revise,
+    check_start_month,
+    ensure_editable,
+)
+from site_yonetim.domain.finance import (
+    BudgetRejectReason,
+    BudgetStatus,
+    FinanceRuleError,
+    Frequency,
+    ScopeKind,
+)
 from site_yonetim.domain.money import ZERO
 from site_yonetim.models import (
     AllocationComponent,
     AllocationRule,
+    ApprovalRequest,
     Block,
     BudgetItem,
     BudgetPlan,
@@ -41,10 +60,11 @@ def _name(value: str, field: str = "name") -> str:
     return text
 
 
-async def get_plan(session: AsyncSession, plan_id: uuid.UUID) -> BudgetPlan | None:
-    plan: BudgetPlan | None = await session.scalar(
-        select(BudgetPlan).where(BudgetPlan.id == plan_id)
-    )
+async def get_plan(
+    session: AsyncSession, plan_id: uuid.UUID, *, lock: bool = False
+) -> BudgetPlan | None:
+    query = select(BudgetPlan).where(BudgetPlan.id == plan_id)
+    plan: BudgetPlan | None = await session.scalar(query.with_for_update() if lock else query)
     return plan
 
 
@@ -82,11 +102,125 @@ async def plan_totals(
     return {plan_id: (total or ZERO, count) for plan_id, total, count in rows}
 
 
-async def create_plan(session: AsyncSession, *, fiscal_year: int, name: str) -> BudgetPlan:
-    plan = BudgetPlan(fiscal_year=fiscal_year, name=_name(name))
+async def create_plan(
+    session: AsyncSession, *, fiscal_year: int, name: str, start_month: int = 1
+) -> BudgetPlan:
+    plan = BudgetPlan(
+        fiscal_year=fiscal_year, name=_name(name), start_month=check_start_month(start_month)
+    )
     session.add(plan)
     await session.flush()
     return plan
+
+
+async def update_plan(
+    session: AsyncSession, plan: BudgetPlan, *, name: str | None, start_month: int | None
+) -> None:
+    """Taslağın adı ve başlangıç ayı (C-10) değişir; tebliğden sonra değişmez."""
+    ensure_editable(BudgetStatus(plan.status))
+    if name is not None:
+        plan.name = _name(name)
+    if start_month is not None:
+        plan.start_month = check_start_month(start_month)
+    await session.flush()
+
+
+async def successors(
+    session: AsyncSession, plan_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[uuid.UUID, int]]:
+    """Sürüm zinciri: önceki proje → (sonraki proje, sürümü)."""
+    if not plan_ids:
+        return {}
+    rows = await session.execute(
+        select(BudgetPlan.previous_plan_id, BudgetPlan.id, BudgetPlan.version).where(
+            BudgetPlan.previous_plan_id.in_(plan_ids)
+        )
+    )
+    return {prev: (nxt, version) for prev, nxt, version in rows if prev is not None}
+
+
+async def _finalize_pending(session: AsyncSession, plan: BudgetPlan) -> bool:
+    if plan.finalize_request_id is None:
+        return False
+    status = await session.scalar(
+        select(ApprovalRequest.status).where(ApprovalRequest.id == plan.finalize_request_id)
+    )
+    return status in ("pending", "revision_requested")
+
+
+async def reject(
+    session: AsyncSession,
+    plan: BudgetPlan,
+    *,
+    reason: BudgetRejectReason,
+    note: str,
+    today: date,
+) -> None:
+    """B-IP-04: taslak ya da tebliğ edilmiş proje gerekçeyle reddedilir; kalemleri yerinde kalır,
+    revize edilerek yeni sürümle süreç baştan başlar."""
+    pending = await _finalize_pending(session, plan)
+    text = check_reject(BudgetStatus(plan.status), finalize_pending=pending, note=note)
+    plan.status = BudgetStatus.REJECTED.value
+    plan.rejected_on = today
+    plan.rejection_reason = reason.value
+    plan.rejection_note = text
+    await session.flush()
+
+
+async def revise(
+    session: AsyncSession,
+    plan: BudgetPlan,
+    *,
+    name: str | None = None,
+    start_month: int | None = None,
+) -> BudgetPlan:
+    """B-IP-03: yeni sürüm (taslak) açar, kalemleri kopyalar; eski sürüm değişmez.
+
+    Kesinleşmiş eski sürüm, yenisi kesinleşene kadar tahakkukun kaynağı olmaya devam eder;
+    yenisi kesinleşince `superseded` olur (`finalize`). `plan` kilitli gelmeli."""
+    existing = await successors(session, [plan.id])
+    check_revise(
+        BudgetStatus(plan.status),
+        successor_version=existing[plan.id][1] if plan.id in existing else None,
+    )
+    new = BudgetPlan(
+        id=uuid.uuid7(),
+        fiscal_year=plan.fiscal_year,
+        name=_name(name) if name is not None else plan.name,
+        start_month=check_start_month(start_month) if start_month is not None else plan.start_month,
+        version=plan.version + 1,
+        previous_plan_id=plan.id,
+    )
+    session.add(new)
+    try:
+        await session.flush()
+    except IntegrityError as exc:  # eşzamanlı ikinci revizyon (uq_budget_plans_previous_plan_id)
+        raise FinanceRuleError(
+            "budget_already_revised",
+            "Bu projenin revizyonu zaten açılmış; sayfayı yenileyip o sürümle devam edin.",
+            conflict=True,
+        ) from exc
+    for item in await plan_items(session, plan.id):
+        session.add(
+            BudgetItem(
+                budget_plan_id=new.id,
+                name=item.name,
+                expense_category_id=item.expense_category_id,
+                charge_type_id=item.charge_type_id,
+                allocation_rule_id=item.allocation_rule_id,
+                annual_amount=item.annual_amount,
+                frequency=item.frequency,
+                scope_kind=item.scope_kind,
+                scope_block_ids=list(item.scope_block_ids) if item.scope_block_ids else None,
+                scope_unit_type_ids=(
+                    list(item.scope_unit_type_ids) if item.scope_unit_type_ids else None
+                ),
+                scope_usage=item.scope_usage,
+                sort_order=item.sort_order,
+            )
+        )
+    await session.flush()
+    return new
 
 
 @dataclass(frozen=True, slots=True)

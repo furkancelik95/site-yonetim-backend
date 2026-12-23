@@ -2,8 +2,8 @@
 kapsamında; transaction'ı çağıran yönetir.
 
 - **Tanımlar** (68): KPI, ceza kuralı ve artış kuralı tek PUT ile kaydedilir. KPI kaldırılınca
-  ceza kuralları da kalkar. Tedarikçi kartı bağı (`vendor_id`) saklanır; P10 satın alma paketi
-  birleşince kartın varlığı ve puanı doğrulanacak.
+  ceza kuralları da kalkar. Tedarikçi kartı bağı (`vendor_id`) bu sitenin kartı olmalı
+  (B-GD-05); seçilince firma metni kartın adı olur.
 - **Karne** (69): taslak her açılışta kaynaklardan yeniden hesaplanır (GET yazmaz); elle girilen
   değer ve yorum taslak satırında saklanır, kaynaklı değer elle ezilemez. Kesinleşen karne değişmez.
   Ceza tetiklenirse kesinti kaydı "onay bekliyor" olur; "Ceza kesintisi" onay kuralı varsa onay
@@ -95,6 +95,7 @@ from site_yonetim.models import (
     TaskCompletion,
     TaskTemplate,
     TechnicalAsset,
+    Vendor,
 )
 from site_yonetim.models.audit import Actor, set_actor
 from site_yonetim.services import approvals as approvals_svc
@@ -208,11 +209,18 @@ async def save_definitions(
         or monthly_amount(contract.amount, contract.period) is not None,
         request_categories=categories,
     )
+    vendor_name: str | None = None
+    if data.vendor_given and data.vendor_id is not None:
+        vendor_name = await session.scalar(select(Vendor.name).where(Vendor.id == data.vendor_id))
+        if vendor_name is None:
+            errors["vendor_id"] = "Tedarikçi kartı bulunamadı."
     if errors:
         raise FormFieldError(errors)
     await _write(session, contract, clean, loaded)
     if data.vendor_given:
         contract.vendor_id = data.vendor_id
+        if data.vendor_id is not None and vendor_name:
+            contract.vendor = vendor_name  # B-GD-05: firma metni kartın adı
     contract.escalation_kind = clean.escalation.kind.value
     contract.escalation_fixed_rate = clean.escalation.fixed_rate
     contract.escalation_period = clean.escalation.period.value
