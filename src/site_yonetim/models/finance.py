@@ -33,6 +33,7 @@ from site_yonetim.domain.charging.payments import PaymentMethod, PaymentStatus
 from site_yonetim.domain.finance import (
     AllocationKind,
     AreaBasis,
+    BudgetRejectReason,
     BudgetStatus,
     ChargeRunStatus,
     ExpenseCategoryKind,
@@ -162,13 +163,26 @@ class UnitWeight(TenantMixin, Base):
 
 
 class BudgetPlan(TenantMixin, Base):
-    """İşletme projesi (KMK m.37). Kesinleşince değiştirilemez."""
+    """İşletme projesi (KMK m.37). Kesinleşince değiştirilemez.
+
+    Revizyon (B-IP-03) üzerine yazmaz: yeni sürüm satırı açılır (`previous_plan_id` → önceki
+    sürüm, `version` + 1), kalemler kopyalanır. Bir sürümün en fazla bir revizyonu olur.
+    """
 
     __tablename__ = "budget_plans"
     __table_args__ = tenant_table_args(
         tenant_fk("finalize_request_id", "approval_requests"),
+        tenant_fk("previous_plan_id", "budget_plans"),
+        UniqueConstraint("previous_plan_id"),
         CheckConstraint(enum_check("status", BudgetStatus), name="status"),
         CheckConstraint("fiscal_year BETWEEN 2000 AND 2100", name="fiscal_year"),
+        CheckConstraint("start_month BETWEEN 1 AND 12", name="start_month"),
+        CheckConstraint("version >= 1", name="version"),
+        CheckConstraint(
+            f"rejection_reason IS NULL OR {enum_check('rejection_reason', BudgetRejectReason)}",
+            name="rejection_reason",
+        ),
+        CheckConstraint("(status = 'rejected') = (rejection_reason IS NOT NULL)", name="rejection"),
     )
 
     fiscal_year: Mapped[int]
@@ -179,6 +193,14 @@ class BudgetPlan(TenantMixin, Base):
     finalized_on: Mapped[dt.date | None] = mapped_column(Date)
     # "Bütçe" onay kuralı varsa kesinleştirme onay bekler (D-16); onaylanınca kesinleşir.
     finalize_request_id: Mapped[uuid.UUID | None]
+    # C-10: yıl ortasında başlayan site — yıllık tutar başlangıç ayından yıl sonuna bölünür.
+    start_month: Mapped[int] = mapped_column(default=1, server_default=text("1"))
+    version: Mapped[int] = mapped_column(default=1, server_default=text("1"))
+    previous_plan_id: Mapped[uuid.UUID | None]
+    # B-IP-04: red (taslak ya da tebliğ edilmiş projede) — gerekçe türü ve açıklaması zorunlu.
+    rejected_on: Mapped[dt.date | None] = mapped_column(Date)
+    rejection_reason: Mapped[str | None] = mapped_column(Text)
+    rejection_note: Mapped[str | None] = mapped_column(Text)
 
 
 class BudgetItem(TenantMixin, Base):

@@ -223,6 +223,7 @@ class Contract(TenantMixin, Base):
 
     __tablename__ = "contracts"
     __table_args__ = tenant_table_args(
+        tenant_fk("vendor_id", "vendors"),
         CheckConstraint(enum_check("category", ContractCategory), name="category"),
         CheckConstraint(f"period IS NULL OR {enum_check('period', ContractPeriod)}", name="period"),
         CheckConstraint("end_date >= start_date", name="dates"),
@@ -254,7 +255,7 @@ class Contract(TenantMixin, Base):
     is_archived: Mapped[bool] = mapped_column(default=False)
     # Sözleşme performansı (servis istekleri 68–70). `amount` en son girilen bedeldir; hangi
     # tarihte hangi bedelin geçerli olduğu `contract_amounts` geçmişindedir (effective_from).
-    # Tedarikçi kartı (P10 `vendors`) henüz main'de değil: FK satın alma paketiyle eklenecek.
+    # Tedarikçi kartı bağı (B-GD-05): seçilirse `vendor` metni kartın adıdır.
     vendor_id: Mapped[uuid.UUID | None]
     escalation_kind: Mapped[str] = mapped_column(
         Text, default=EscalationKind.NONE.value, server_default=EscalationKind.NONE.value
