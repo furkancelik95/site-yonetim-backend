@@ -29,6 +29,7 @@ from site_yonetim.domain.finance import (
     PayerRule,
     ScopeKind,
 )
+from site_yonetim.domain.gatehouse import GateDirection
 from site_yonetim.domain.invitations import token_hash
 from site_yonetim.domain.management import Employer
 from site_yonetim.domain.modules import ModuleKey
@@ -135,7 +136,7 @@ from site_yonetim.seed.demo_data import (
     units_for,
 )
 from site_yonetim.seed.demo_finance_ops import seed_finance_ops
-from site_yonetim.seed.demo_support import seed_support
+from site_yonetim.seed.demo_support import seed_customer_care, seed_support
 from site_yonetim.services import (
     announcements,
     cash,
@@ -148,6 +149,7 @@ from site_yonetim.services import (
     patrol,
     payments,
     permits,
+    plates,
     requests,
     security,
     service_desk,
@@ -323,6 +325,7 @@ async def _seed_demo(
             factory, aksu, approvals_svc.Person(user_ids[manager.email], manager.full_name), today
         )
         await seed_assemblies(factory, aksu, today)
+        await seed_customer_care(factory, org_id, aksu, user_ids["platform@demo.local"], today)
     await _seed_privacy(factory, today)
 
     logger.info("Demo verisi yüklendi: %d site, %d hesap.", len(SITES), len(ACCOUNTS) + 1)
@@ -932,6 +935,51 @@ async def _seed_resident(
             )
             if unit_id is not None:  # sakinin bölümüne özel belge (servis isteği 78)
                 await _upload_document(session, store, RESIDENT_DOCUMENT, today, unit_id=unit_id)
+                await _seed_resident_history(session, unit_id, person.id, today)
+
+
+async def _seed_resident_history(
+    session: AsyncSession, unit_id: uuid.UUID, person_id: uuid.UUID, today: date
+) -> None:
+    """Sakinin "geçişlerim" ve "kargolarım" ekranları boş görünmesin (backend #101): bölümüne
+    kayıtlı araç, son iki günün giriş-çıkışları; bekleyen ve teslim edilmiş birer kargo."""
+    plate = await session.scalar(
+        select(Vehicle.plate)
+        .where(
+            Vehicle.unit_id == unit_id,
+            Vehicle.kind == VehicleKind.PERMANENT.value,
+            Vehicle.status == VehicleStatus.ACTIVE.value,
+        )
+        .limit(1)
+    )
+    if plate is None:
+        plate = "34SKN42"
+        session.add(
+            Vehicle(
+                unit_id=unit_id, plate=plate, brand_model="Renault Clio", color="Beyaz",
+                kind=VehicleKind.PERMANENT.value, status=VehicleStatus.ACTIVE.value,
+                owner_person_id=person_id, created_by_name="Demo verisi",
+            )
+        )  # fmt: skip
+        await session.flush()
+    morning = datetime.combine(today, time(8), BUSINESS_TZ)
+    for hours, direction in ((-40, "out"), (-30, "in"), (-16, "out"), (-6, "in"), (0, "out")):
+        await plates.record_gate_log(
+            session, plate=plate, direction=GateDirection(direction), gate_id=None,
+            now=morning + timedelta(hours=hours), actor="Demo verisi",
+        )  # fmt: skip
+    delivered = await security.receive_package(
+        session, unit_id=unit_id, person_id=person_id, carrier="Hepsijet", note=None,
+        now=morning - timedelta(days=2), received_by="Demo verisi",
+    )  # fmt: skip
+    await security.deliver_package(
+        session, delivered, pickup_code=delivered.pickup_code, delivered_to="Daire sakini",
+        now=morning - timedelta(days=2) + timedelta(hours=9), delivered_by="Demo verisi",
+    )  # fmt: skip
+    await security.receive_package(
+        session, unit_id=unit_id, person_id=person_id, carrier="Trendyol Express", note=None,
+        now=morning + timedelta(hours=1), received_by="Demo verisi",
+    )  # fmt: skip
 
 
 # --- Belge arşivi (RAP-03) ------------------------------------------------------------

@@ -2,10 +2,12 @@
 
 Plan destek seviyeleri, bilgi bankası makaleleri, Aksu'da yanıtlanmış bir destek bileti ve
 tesis yöneticisinin onayını bekleyen bir destek oturumu talebi (ekranlar boş görünmesin).
+Müşteri yönetimi (backend #102): site sözleşme tarihleri (Aksu'nunki bitişe yakın) ve müşteriyle
+bir görüşme kaydı (sonraki görüşme takvimde).
 """
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -15,10 +17,11 @@ from site_yonetim.domain.support import (
     ArticleAudience,
     SupportTier,
     TicketCategory,
+    TicketKind,
     TicketPriority,
     TicketStatus,
 )
-from site_yonetim.models import KnowledgeArticle, Plan, Site, SupportSession
+from site_yonetim.models import CustomerMeeting, KnowledgeArticle, Plan, Site, SupportSession
 from site_yonetim.services import support as svc
 
 PLAN_TIERS = {
@@ -111,6 +114,7 @@ async def _ticket(
         body="Ekim ekstresinde 3 tahsilat daire koduyla eşleşmedi; açıklamalar doğru görünüyor.",
         category=TicketCategory.FINANCE,
         priority=TicketPriority.HIGH,
+        kind=TicketKind.PROCESS,
         path="/s/aksu-konaklari/banka",
         app_version="web",
         user_agent="Demo",
@@ -127,3 +131,42 @@ async def _ticket(
         status=TicketStatus.WAITING_CUSTOMER,
         now=opened + timedelta(hours=1),
     )
+
+
+async def seed_customer_care(
+    factory: async_sessionmaker[AsyncSession],
+    organization_id: uuid.UUID,
+    first_site_id: uuid.UUID,
+    platform_id: uuid.UUID,
+    today: date,
+) -> None:
+    """Sözleşme tarihleri (ilk site 20 gün sonra bitiyor → "bitişe yaklaşanlar" listesinde) ve
+    müşteriyle bir görüşme (9 gün sonraki görüşme takvimde)."""
+    async with factory() as session, session.begin():
+        await session.execute(
+            update(Site)
+            .where(Site.organization_id == organization_id)
+            .values(
+                contract_start_date=today - timedelta(days=180),
+                contract_end_date=today + timedelta(days=185),
+            )
+        )
+        await session.execute(
+            update(Site)
+            .where(Site.id == first_site_id)
+            .values(
+                contract_start_date=today - timedelta(days=345),
+                contract_end_date=today + timedelta(days=20),
+            )
+        )
+        session.add(
+            CustomerMeeting(
+                organization_id=organization_id,
+                met_on=today - timedelta(days=12),
+                note="Aksu Konakları sözleşme yenilemesi ve ek site açılışı konuşuldu; teklif "
+                "bekleniyor.",
+                next_meeting_on=today + timedelta(days=9),
+                created_by_id=platform_id,
+                created_by_name="Deniz Aksoy",
+            )
+        )

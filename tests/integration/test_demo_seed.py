@@ -584,8 +584,15 @@ async def test_demo_kapi_kayitlari(
     await seed_demo(dev_settings, session_factory, today=SEED_DAY)
     guard = await login_headers(api, "guvenlik@demo.local", DEMO_PASSWORD)
     packages = (await api.get("/api/v1/sites/aksu-konaklari/packages", headers=guard)).json()
-    assert packages["total"] == 5
-    assert sum(1 for p in packages["items"] if p["status"] == "delivered") == 2
+    assert packages["total"] == 7  # 5 genel + sakinin bekleyen ve teslim edilmiş kargosu
+    assert sum(1 for p in packages["items"] if p["status"] == "delivered") == 3
+    # Sakin ekranları (backend #101): kargo geçmişi ve geçişlerim boş değil
+    resident = await login_headers(api, "sakin@demo.local", DEMO_PASSWORD)
+    base = "/api/v1/sites/aksu-konaklari/resident"
+    history = (await api.get(f"{base}/packages/history", headers=resident)).json()
+    assert {p["status"] for p in history["items"]} == {"delivered", "waiting"}
+    passes = (await api.get(f"{base}/gate-logs", headers=resident)).json()
+    assert passes["total"] >= 5
     visitors = (
         await api.get(
             "/api/v1/sites/aksu-konaklari/visitors", params={"date": "2026-09-30"}, headers=guard
@@ -669,6 +676,13 @@ async def test_demo_sozlesme_performansi(
     platform = await login_headers(api, "platform@demo.local", DEMO_PASSWORD)
     index = (await api.get("/api/v1/platform/index-values", headers=platform)).json()
     assert (index["total"], index["items"][0]["period"]) == (13, "2026-09")
+    # Müşteri yönetimi (backend #102): Aksu sözleşmesi bitişe yakın, görüşme takvimde
+    expiring = (await api.get("/api/v1/platform/contracts/expiring", headers=platform)).json()
+    assert [(c["site_slug"], c["days_left"]) for c in expiring["items"]] == [("aksu-konaklari", 20)]
+    calendar = (await api.get("/api/v1/platform/meetings/calendar", headers=platform)).json()
+    assert [(c["next_meeting_on"], c["overdue"]) for c in calendar["items"]] == [
+        ("2026-10-09", False)
+    ]
 
 
 async def test_demo_genel_kurul(
