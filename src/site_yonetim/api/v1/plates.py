@@ -2,6 +2,10 @@
 Modül `visitors` (kapalıysa 404). Okuma `security.visitors` ya da `units.read` (yönetici);
 yazma `security.visitors`. Görevli telefon görmez; yalnız bölüm ve ad. Plaka sorgusu hız sınırlı.
 
+Sakin "Geçişlerim" (A-SK-01, backend #101): kişiye bağlı üyelik; yalnız bugün malik/kiracı/
+oturan olduğu bölümlere bağlanmış geçişler. Kaydı yapan görevli ve serbest metin ayrıntı (başka
+kişinin adını taşıyabilir) dönmez.
+
 Kayıtlı araç sonucu P02 araç tablosu (servis isteği 22) gelince bağlanır (`services/plates.py`).
 """
 
@@ -15,7 +19,14 @@ from sqlalchemy import func, select
 
 from site_yonetim.api.deps import CurrentUserDep, FactoryDep, NowDep, SiteContext, TodayDep
 from site_yonetim.api.schemas import Page, PageParams, Written
-from site_yonetim.api.v1.gatehouse import access, gate_rate_limit, rule_error
+from site_yonetim.api.v1.gatehouse import (
+    access,
+    gate_rate_limit,
+    my_unit_ids,
+    resident_access,
+    rule_error,
+)
+from site_yonetim.core.errors import NotFoundError
 from site_yonetim.domain.access import Permission
 from site_yonetim.domain.gatehouse import (
     GateDirection,
@@ -26,7 +37,7 @@ from site_yonetim.domain.gatehouse import (
 from site_yonetim.domain.members import FormFieldError
 from site_yonetim.domain.modules import ModuleKey
 from site_yonetim.domain.operations import OperationRuleError
-from site_yonetim.models import GateLog, ParkingViolation
+from site_yonetim.models import Gate, GateLog, ParkingViolation
 from site_yonetim.services import gatehouse as gate_svc
 from site_yonetim.services import plates as svc
 from site_yonetim.services.security import unit_names
@@ -40,6 +51,7 @@ Reader = Annotated[
 Guard = Annotated[
     SiteContext, Depends(access((ModuleKey.VISITORS,), (Permission.SECURITY_VISITORS,)))
 ]
+ResidentGate = Annotated[SiteContext, Depends(resident_access(ModuleKey.VISITORS))]
 LOOKUP_LIMIT = 120
 
 
@@ -125,6 +137,73 @@ async def list_gate_logs(
     rows = list(await ctx.session.scalars(query.offset(paging.offset).limit(paging.page_size)))
     return Page(
         items=await _logs_out(ctx, rows), page=paging.page, page_size=paging.page_size, total=total
+    )
+
+
+class MyGateLogOut(BaseModel):
+    id: uuid.UUID
+    unit_id: uuid.UUID
+    unit_name: str
+    at: dt.datetime
+    direction: GateDirection
+    plate: str | None = Field(description="görüntü biçimi (34 ABC 123); saklama süresi dolunca boş")
+    result: PlateResult = Field(description="registered: bölümün aracı · guest: misafiri")
+    gate_name: str | None
+
+
+@router.get("/resident/gate-logs", summary="Geçişlerim: bölümümün giriş-çıkış kayıtları")
+async def my_gate_logs(
+    ctx: ResidentGate,
+    paging: Paging,
+    today: TodayDep,
+    unit_id: Annotated[uuid.UUID | None, Query(description="boş: bütün bölümlerim")] = None,
+    direction: Annotated[GateDirection | None, Query()] = None,
+    date_from: Annotated[dt.date | None, Query(alias="from")] = None,
+    date_to: Annotated[dt.date | None, Query(alias="to")] = None,
+) -> Page[MyGateLogOut]:
+    """Bölümümün kayıtlı aracının ve misafirlerinin plaka geçişleri, yeni üstte (sayfalı).
+    Başka bölümün kimliği verilirse 404. Ziyaretçi geçmişi ayrıca `resident/visitors`."""
+    units = await my_unit_ids(ctx, today)
+    if unit_id is not None:
+        if unit_id not in units:
+            raise NotFoundError("Bölümünüz bulunamadı.")
+        units = {unit_id}
+    if not units:
+        return Page(items=[], page=paging.page, page_size=paging.page_size, total=0)
+    query = svc.unit_gate_logs_query(
+        units, direction=direction, date_from=date_from, date_to=date_to
+    )
+    total = await ctx.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = list(await ctx.session.scalars(query.offset(paging.offset).limit(paging.page_size)))
+    names = await unit_names(ctx.session, {r.unit_id for r in rows if r.unit_id})
+    gate_ids = {r.gate_id for r in rows if r.gate_id}
+    gates = (
+        dict(
+            (await ctx.session.execute(select(Gate.id, Gate.name).where(Gate.id.in_(gate_ids))))
+            .tuples()
+            .all()
+        )
+        if gate_ids
+        else {}
+    )
+    return Page(
+        items=[
+            MyGateLogOut(
+                id=r.id,
+                unit_id=r.unit_id,
+                unit_name=names.get(r.unit_id, "—"),
+                at=r.at,
+                direction=GateDirection(r.direction),
+                plate=display_plate(r.plate) if r.plate else None,
+                result=PlateResult(r.result),
+                gate_name=gates.get(r.gate_id) if r.gate_id else None,
+            )
+            for r in rows
+            if r.unit_id is not None
+        ],
+        page=paging.page,
+        page_size=paging.page_size,
+        total=total,
     )
 
 

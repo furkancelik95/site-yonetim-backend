@@ -534,10 +534,66 @@ class MyPackage(BaseModel):
     pickup_code: str = Field(description="teslim kodu — kargoyu alırken güvenliğe söylenir")
 
 
+class MyPackageHistoryOut(BaseModel):
+    id: uuid.UUID
+    unit_id: uuid.UUID
+    unit_name: str
+    carrier: str | None
+    status: PackageStatus = Field(description="waiting · delivered · returned")
+    received_at: dt.datetime
+    delivered_at: dt.datetime | None
+    delivered_to: str | None = Field(description="teslim alan (güvenliğin yazdığı ad)")
+    pickup_code: str | None = Field(
+        description="teslim kodu — YALNIZ bekleyen kargoda; teslim edilen/iade edilende null"
+    )
+
+
+@router.get("/packages/history", summary="Kargolarım: bekleyen ve geçmiş (sayfalı)")
+async def my_package_history(
+    ctx: Resident,
+    paging: Paging,
+    today: TodayDep,
+    status_: Annotated[
+        PackageStatus | None, Query(alias="status", description="boş: hepsi")
+    ] = None,
+) -> Page[MyPackageHistoryOut]:
+    """Kişinin bugün malik/kiracı/oturan olduğu bölümlere gelen kargolar, yeni üstte (A-SK-02).
+    Teslim kodu yalnız bekleyen kargoda döner (`resident/packages` ile aynı kural); kaydı yapan ve
+    teslim eden görevli, not dönmez."""
+    _module(ctx, ModuleKey.PACKAGES)
+    units = await security_svc.person_unit_ids(ctx.session, _person(ctx), today)
+    if not units:
+        return Page(items=[], page=paging.page, page_size=paging.page_size, total=0)
+    query = security_svc.packages_query(status=status_, unit_ids=units)
+    total = await ctx.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = list(await ctx.session.scalars(query.offset(paging.offset).limit(paging.page_size)))
+    names = await security_svc.unit_names(ctx.session, {p.unit_id for p in rows})
+    return Page(
+        items=[
+            MyPackageHistoryOut(
+                id=p.id,
+                unit_id=p.unit_id,
+                unit_name=names.get(p.unit_id, "—"),
+                carrier=p.carrier,
+                status=PackageStatus(p.status),
+                received_at=p.received_at,
+                delivered_at=p.delivered_at,
+                delivered_to=p.delivered_to,
+                pickup_code=p.pickup_code if p.status == PackageStatus.WAITING.value else None,
+            )
+            for p in rows
+        ],
+        page=paging.page,
+        page_size=paging.page_size,
+        total=total,
+    )
+
+
 @router.get("/packages", summary="Bekleyen kargolarım (teslim koduyla)")
 async def my_packages(ctx: Resident, today: TodayDep) -> list[MyPackage]:
-    """Kişinin bugün bağlı olduğu bölümlere gelen, teslim bekleyen kargolar. Teslim kodu yalnız
-    burada görünür (güvenlik uçları kodu döndürmez)."""
+    """Kişinin bugün bağlı olduğu bölümlere gelen, teslim bekleyen kargolar (en çok 50). Teslim
+    kodu yalnız sakin uçlarında görünür (güvenlik uçları kodu döndürmez). Geçmiş ve sayfalı
+    liste: `resident/packages/history`."""
     _module(ctx, ModuleKey.PACKAGES)
     units = await security_svc.person_unit_ids(ctx.session, _person(ctx), today)
     rows = list(

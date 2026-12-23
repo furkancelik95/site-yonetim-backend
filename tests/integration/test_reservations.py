@@ -809,3 +809,38 @@ async def test_komut_satiri_rezervasyon_isleri(
     out = capsys.readouterr().out
     assert "gelinmeyen 1" in out
     assert "1 sitede rezervasyon işleri çalıştı." in out
+
+
+async def test_sakin_rezervasyon_gecmisi_sayfali(rz: Rz) -> None:
+    """A-SK-04 (backend #101): 30 sınırı kalktı; parametresiz çağrı eskisi gibi ilk 30'u döner,
+    `total/page/page_size` ve `period` (upcoming · past) süzgeci eklendi."""
+    await rz.put(f"/reservable-areas/{rz.ids['gym']}/rules", rules(weekly_limit=0))
+    elif_ = await rz.resident("elif", "elif@test.local")
+    ids = []
+    for start in ("10:00", "11:00", "12:00"):
+        created = await book(rz, elif_, start=start)
+        assert created.status_code == 201, created.text
+        ids.append(created.json()["data"]["reservation"]["id"])
+    cancelled = await rz.post(f"/resident/reservations/{ids[0]}/cancel", None, elif_)
+    assert cancelled.status_code == 200, cancelled.text
+
+    mine = (await rz.get("/resident/reservations", elif_)).json()
+    assert (mine["total"], mine["page"], mine["page_size"]) == (3, 1, 30)
+    assert [r["start"] for r in mine["reservations"]] == ["12:00", "11:00", "10:00"]
+    second = (
+        await rz.get("/resident/reservations", elif_, params={"page": 2, "page_size": 2})
+    ).json()
+    assert (second["total"], [r["start"] for r in second["reservations"]]) == (3, ["10:00"])
+    upcoming = (await rz.get("/resident/reservations", elif_, params={"period": "upcoming"})).json()
+    assert (upcoming["total"], {r["status"] for r in upcoming["reservations"]}) == (2, {"approved"})
+    past = (await rz.get("/resident/reservations", elif_, params={"period": "past"})).json()
+    assert [r["id"] for r in past["reservations"]] == [ids[0]]
+    assert past["waitlist"] == []
+    bad = await rz.get("/resident/reservations", elif_, params={"page_size": 201})
+    assert bad.status_code == 422
+    # Başka bölümün sakini görmez; personel 403, başka site 404
+    mehmet = await rz.resident("mehmet", "mehmet@test.local")
+    assert (await rz.get("/resident/reservations", mehmet)).json()["total"] == 0
+    assert (await rz.get("/resident/reservations")).status_code == 403
+    other = await rz.api.get(rz.url("/resident/reservations", "yildiz-sitesi"), headers=elif_)
+    assert other.status_code == 404

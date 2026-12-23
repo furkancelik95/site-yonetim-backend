@@ -190,6 +190,25 @@ def gate_logs_query(day: date) -> Select[GateLog]:
     )
 
 
+def unit_gate_logs_query(
+    unit_ids: set[uuid.UUID],
+    *,
+    direction: GateDirection | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> Select[GateLog]:
+    """Sakinin bölüm(ler)ine bağlanmış geçişler (A-SK-01): bölümün kayıtlı aracı ya da
+    misafiri; yeni üstte. Bölüme bağlanmamış (bilinmeyen plaka) kayıt hiçbir sakine görünmez."""
+    query = select(GateLog).where(GateLog.unit_id.in_(unit_ids))
+    if direction is not None:
+        query = query.where(GateLog.direction == direction.value)
+    if date_from is not None:
+        query = query.where(GateLog.log_date >= date_from)
+    if date_to is not None:
+        query = query.where(GateLog.log_date <= date_to)
+    return query.order_by(GateLog.at.desc(), GateLog.id.desc())
+
+
 # --- Otopark ihlali -------------------------------------------------------------------------
 
 
