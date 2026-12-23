@@ -27,6 +27,7 @@ from site_yonetim.services import (
     payment_plans,
     periods,
 )
+from site_yonetim.services.sites import site_operating
 
 logger = logging.getLogger(__name__)
 JOB_ACTOR = "Finans işi"
@@ -55,7 +56,11 @@ async def run_all(
 ) -> list[tuple[uuid.UUID, SiteResult]]:
     with all_sites_scope():
         async with factory() as session:
-            site_ids = list(await session.scalars(select(Site.id).order_by(Site.created_at)))
+            site_ids = list(
+                await session.scalars(
+                    select(Site.id).where(site_operating()).order_by(Site.created_at)
+                )
+            )
     set_actor(Actor(None, JOB_ACTOR, None, kind=ActorType.SYSTEM))
     results: list[tuple[uuid.UUID, SiteResult]] = []
     for site_id in site_ids:

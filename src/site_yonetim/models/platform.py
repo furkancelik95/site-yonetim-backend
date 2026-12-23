@@ -57,6 +57,14 @@ class Site(Base):
         CheckConstraint("fiscal_year_start_month BETWEEN 1 AND 12", name="fiscal_month"),
         CheckConstraint("slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'", name="slug_format"),
         CheckConstraint("lifecycle_status IN ('setup', 'live')", name="lifecycle_status"),
+        CheckConstraint(
+            "(deactivated_at IS NULL) = (deactivation_reason IS NULL)", name="deactivation_reason"
+        ),
+        # Yalnız hiç canlıya alınmamış site silinebilir (yumuşak silme — backend #95)
+        CheckConstraint(
+            "deleted_at IS NULL OR (lifecycle_status = 'setup' AND went_live_at IS NULL)",
+            name="deleted_in_setup",
+        ),
     )
 
     name: Mapped[str] = mapped_column(Text)
@@ -79,6 +87,14 @@ class Site(Base):
     # "live". Kurulumdaki sitede sakin daveti ve herkese açık kayıt kapalıdır.
     lifecycle_status: Mapped[str] = mapped_column(Text, default="live", server_default="live")
     went_live_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Pasif site (A-ST-04): veri yerinde, yazma kapalı, finans gece işleri çalışmaz; geri
+    # aktife alınabilir. Koşullar ürün kararı bekliyor (docs/12 — varsayılan engelleyici).
+    deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deactivation_reason: Mapped[str | None] = mapped_column(Text)
+    # Yumuşak silme (A-ST-01 / C-23): yalnız kurulumdaki site; her listeden ve erişimden düşer,
+    # finansal kayıtlar yerinde kalır (docs/04 §8). Ad ve adres eki yeniden kullanılabilsin diye
+    # silinirken değiştirilir (asılları denetim kaydında).
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     @validates("name")
     def _set_name_key(self, _key: str, value: str) -> str:

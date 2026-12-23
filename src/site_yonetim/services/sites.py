@@ -1,6 +1,8 @@
 """Site çözümleme ve modül durumu servisleri."""
 
-from sqlalchemy import select
+import uuid
+
+from sqlalchemy import ColumnElement, and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from site_yonetim.db.tenancy import current_scope
@@ -8,9 +10,24 @@ from site_yonetim.domain.modules import ModuleKey, check_toggle, initial_state, 
 from site_yonetim.models import Plan, Site, SiteModule
 
 
+def site_visible() -> ColumnElement[bool]:
+    """Silinmemiş site (backend #95: silinen site her listeden ve erişimden düşer)."""
+    return Site.deleted_at.is_(None)
+
+
+def site_operating() -> ColumnElement[bool]:
+    """Silinmemiş ve pasif olmayan site — finans gece işleri yalnız bunlarda çalışır."""
+    return and_(Site.deleted_at.is_(None), Site.deactivated_at.is_(None))
+
+
+async def operating_site_ids(session: AsyncSession) -> set[uuid.UUID]:
+    """Gece işleri için: silinmemiş ve pasif olmayan siteler (`sites` global tablo)."""
+    return set(await session.scalars(select(Site.id).where(site_operating())))
+
+
 async def find_site_by_slug(session: AsyncSession, slug: str) -> Site | None:
-    """`sites` global tablodur; kapsam açılmadan okunabilir."""
-    site: Site | None = await session.scalar(select(Site).where(Site.slug == slug))
+    """`sites` global tablodur; kapsam açılmadan okunabilir. Silinmiş site yok sayılır."""
+    site: Site | None = await session.scalar(select(Site).where(Site.slug == slug, site_visible()))
     return site
 
 

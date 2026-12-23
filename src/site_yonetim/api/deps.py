@@ -5,6 +5,7 @@
     3. Erişim kontrolü    → yoksa 404       site_context (403 DEĞİL: site varlığı sızmasın)
     4. Kapsamı aç         → site_scope      site_context
     4a. Salt okunur erişim → yazma 403      site_context (destek oturumu, sakin olarak görüntüle)
+    4b. Pasif site         → yazma 403      site_context (`site_inactive`, backend #95)
     5. Modül kontrolü     → kapalıysa 404   require_module
     6. İzin kontrolü      → yoksa 403       require_permission
 
@@ -337,6 +338,16 @@ class ViewAsEndedError(ApiError):
         )
 
 
+class SiteInactiveError(ApiError):
+    def __init__(self) -> None:
+        super().__init__(
+            HTTPStatus.FORBIDDEN,
+            "site_inactive",
+            "Site pasif; kayıtlar yalnız görüntülenebilir. Yeniden aktife alınması için platform "
+            "ekibine başvurun.",
+        )
+
+
 def _read_only_exempt(request: Request) -> bool:
     return any(pattern.match(request.url.path) for pattern in READ_ONLY_EXEMPT_ROUTES)
 
@@ -433,6 +444,9 @@ async def site_context(
             if request.method not in _SAFE_METHODS and not _read_only_exempt(request):
                 raise ReadOnlyAccessError(site_access.mode)
             await _record_view(factory, site.id, site_access, request.url.path)
+        if site.deactivated_at is not None and request.method not in _SAFE_METHODS:
+            # Pasif site (A-ST-04, karar #4 bekleniyor): veri korunur, yazma kapalı
+            raise SiteInactiveError
         modules = await available_modules(session, site)
         yield SiteContext(
             site=site,
