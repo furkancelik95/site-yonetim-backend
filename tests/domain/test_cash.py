@@ -41,7 +41,12 @@ def test_account_name_and_iban() -> None:
     for bad in ("DE89370400440532013000", "TR12345"):
         with pytest.raises(FinanceRuleError) as caught:
             clean_iban(bad)
-        assert caught.value.message == "IBAN geçersiz görünüyor (TR ile başlamalı)."
+        assert caught.value.message == "IBAN 'TR' ile başlamalı ve 26 karakter olmalı."
+    # C-01: site açılışıyla aynı kural — mod-97 kontrol basamağı (backend #94)
+    with pytest.raises(FinanceRuleError) as caught:
+        clean_iban("TR33 0006 1005 1978 6457 8413 27")
+    assert (caught.value.code, caught.value.field) == ("invalid_iban", "iban")
+    assert "kontrol basamağı" in caught.value.message
 
 
 def test_opening_movement() -> None:

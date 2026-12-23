@@ -10,6 +10,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import ColumnElement, Select, and_, exists, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,8 +32,9 @@ from site_yonetim.domain.cash import (
     opening_amounts,
 )
 from site_yonetim.domain.finance import FinanceRuleError
-from site_yonetim.domain.money import ZERO
-from site_yonetim.models import CashAccount, CashBalance, CashDay, CashMovement
+from site_yonetim.domain.money import EPSILON, ZERO
+from site_yonetim.models import CashAccount, CashBalance, CashDay, CashMovement, Site
+from site_yonetim.models.audit import AuditAction, record
 from site_yonetim.services import period_lock
 
 REFERENCE_MAX = 100
@@ -213,6 +215,99 @@ async def create_account(
             lock=False,
         )  # fmt: skip
     return account
+
+
+_EDITABLE = ("name", "bank_name", "iban", "note", "is_active")
+
+
+async def update_account(
+    session: AsyncSession, account: CashAccount, changes: dict[str, Any]
+) -> CashAccount:
+    """Hesap bilgisi düzenleme (C-01): ad, banka adı, IBAN, not, açık/kapalı. Tür, açılış
+    bakiyesi ve tarihi **değişmez** (para alanı — düzeltme hareketle yapılır, §8).
+
+    - Ad sitede benzersiz (kendisi hariç) → 409 `cash_account_exists`.
+    - IBAN TR + mod-97 (`clean_iban`); boş metin IBAN'ı kaldırır.
+    - Kapatma (`is_active=false`): bakiye sıfır olmalı — kapalı hesap toplam bakiyeye girmez,
+      para "kaybolmasın" → 409 `cash_account_has_balance` (önce aktarım)."""
+    unknown = set(changes) - set(_EDITABLE)
+    if unknown:  # pragma: no cover - API şeması süzer
+        raise ValueError(f"Düzenlenemez alan: {sorted(unknown)}")
+    if "name" in changes:
+        name = clean_account_name(changes["name"] or "")
+        taken = {
+            n.casefold()
+            for n in await session.scalars(
+                select(CashAccount.name).where(CashAccount.id != account.id)
+            )
+        }
+        if name.casefold() in taken:
+            raise FinanceRuleError(
+                "cash_account_exists", f"'{name}' adında bir hesap zaten var.", conflict=True
+            )
+        account.name = name
+    if "bank_name" in changes:
+        account.bank_name = clip(changes["bank_name"], 100)
+    if "iban" in changes:
+        account.iban = clean_iban(changes["iban"])
+    if "note" in changes:
+        account.note = clip(changes["note"], NOTE_MAX)
+    if "is_active" in changes and changes["is_active"] is not None:
+        if account.is_active and not changes["is_active"]:
+            balance = await session.scalar(
+                select(CashBalance.balance).where(CashBalance.cash_account_id == account.id)
+            )
+            if balance is not None and abs(balance) > EPSILON:
+                raise FinanceRuleError(
+                    "cash_account_has_balance",
+                    "Bakiyesi sıfır olmayan hesap kapatılamaz; önce bakiyeyi başka bir hesaba "
+                    "aktarın.",
+                    conflict=True,
+                )
+        account.is_active = bool(changes["is_active"])
+    await session.flush()
+    return account
+
+
+async def sync_site_payment(
+    session: AsyncSession, site: Site, account: CashAccount, *, previous_iban: str | None
+) -> bool:
+    """Sakin ödeme bilgisi (`sites.iban`, `sites.bank_name` → sakin ana sayfası, C-02) sitenin
+    banka hesabından beslenir (C-01). Site IBAN'ı boşsa ya da bu hesabın (değişiklik öncesi)
+    IBAN'ıysa hesabın yeni bilgisi yazılır; hesap IBAN'sız kaldıysa ya da kapandıysa sıradaki
+    aktif, IBAN'lı banka hesabına geçilir (yoksa boş). Başka hesaba bağlı site IBAN'ına
+    dokunulmaz. Döner: site bilgisi değişti mi (denetime yazılır)."""
+    if account.kind != CashAccountKind.BANK.value:
+        return False
+    linked = site.iban is None or (previous_iban is not None and site.iban == previous_iban)
+    if not linked:
+        return False
+    iban: str | None
+    bank_name: str | None
+    if account.is_active and account.iban:
+        iban, bank_name = account.iban, account.bank_name
+    else:
+        other = await session.scalar(
+            select(CashAccount)
+            .where(
+                CashAccount.id != account.id,
+                CashAccount.kind == CashAccountKind.BANK.value,
+                CashAccount.is_active,
+                CashAccount.iban.is_not(None),
+            )
+            .order_by(CashAccount.sort_order, CashAccount.name)
+            .limit(1)
+        )
+        iban, bank_name = (other.iban, other.bank_name) if other else (None, None)
+    if (site.iban, site.bank_name) == (iban, bank_name):
+        return False
+    site.iban, site.bank_name = iban, bank_name
+    await session.flush()
+    record(
+        session, AuditAction.UPDATE, "sites", site.id, {"iban": iban, "bank_name": bank_name},
+        reason=f"Sakin ödeme bilgisi '{account.name}' hesabından güncellendi",
+    )  # fmt: skip
+    return True
 
 
 async def ensure_default_accounts(session: AsyncSession, *, iban: str | None) -> None:
