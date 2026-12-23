@@ -272,3 +272,38 @@ Kaynak: test notları (A 18.11, C 17.11; kararlar 22.12.2026). Uygulanan muhafaz
 - **Açılışta yönetici ataması (C-16):** Kullanıcılar ekranındaki akışın aynısı (yeni e-posta →
   davet, kayıtlı → rol); platform yöneticisi siteye üye olmaz. Açılışta Excel aktarımını kimin
   yapacağı karar #3 (A-ST-03) bekliyor — bu pakette yapılmadı.
+
+## Sakin geçmişi ve platform ekibi/müşteri yönetimi (backend #101, #102 — 23.12.2026)
+
+Uygulanan muhafazakâr varsayımlar (ürün teyidi bekliyor):
+
+- **Platform rolleri (B-MF-02):** sabit liste — Yönetici (`admin`), Destek (`support`), Yazılım
+  geliştirici (`developer`), Muhasebe (`accounting`), Satış (`sales`); izinleri `05` §5a. Rol
+  tanımı kodda (`domain/platform_team.py`); platformda özel rol yok. `platform_role` boşsa yönetici
+  sayılır (eski kayıtlar ve testler); göç mevcut üyeleri `admin` yapar.
+- **Destek bileti türü (A-DS-01):** `software` (yazılım geliştirme: hata/yeni özellik), `process`
+  (süreç desteği: kullanım, iş akışı), `other`. Varsayılan `process` — eski biletler ve türü
+  göndermeyen istemciler süreç desteği sayılır.
+- **Atama (B-MF-03):** destek personeli sitelere atanır; yalnız atandığı sitelerin ve kendisine
+  atanmış biletleri görür. Yeni bilet o siteye atanmış, bilet türüne bakan etkin ilk (en eski
+  atanan) personele kendiliğinden düşer; kimse yoksa atanmamış kalır ve **ilk yanıtlayan
+  üstlenir**. Yönetici elle atar/değiştirir. Geliştirici bütün sitelerde yalnız `software`
+  biletlerini görür.
+- **Sözleşme tarihleri (B-PY-06):** site başına tutulur (müşteri tek sözleşmeyle birden çok site
+  açabildiği için en ince düzey); müşteri ayrıntısında siteler listelenir. "Bitişe yaklaşan"
+  eşiği istek parametresi, varsayılan 30 gün (en çok 365). Süre bitince kullanım **durmaz**
+  (plan tavanı kuralıyla aynı: uyarı).
+- **Görüşme kaydı (B-PY-03):** müşteri (yönetim şirketi) başına; bağımsız site (şirketsiz) için
+  görüşme yok. Kayıt düzenlenmez/silinmez; takvim müşterinin **en son** görüşmesindeki sonraki
+  görüşme tarihini gösterir.
+- **Destek seviyesi (A-PY-04):** plan tanımında `support_tier` zaten vardı (göç 0039); plan
+  çıktısına `support_tier` + `support_tier_label` eklendi. Seed: Başlangıç mesai içi, Standart ve
+  Pro kritik konularda 7/24, Yönetim Şirketi tam 7/24 (Ürün Dokümanı 3.2).
+- **Site düzenleme (`PATCH /platform/sites/{id}`)** şimdilik yalnız `platform.admin`: site yaşam
+  döngüsü ayrı pakette; o paket birleşince `platform.customers.manage`'e açılabilir.
+- **Sakin geçişleri (A-SK-01):** yalnız bölüme bağlanabilen kayıtlar (kayıtlı araç / misafir
+  plakası eşleşmesi) görünür; bilinmeyen plaka hiçbir sakine gösterilmez. Görevli adı ve serbest
+  metin ayrıntı sakine dönmez (başka kişinin bilgisi sızmasın).
+- **Kapsam dışı — ürün kararı #11 bekliyor:** B-PY-04 (paket/fiyat/indirim/ek paket), B-PY-05
+  (ücretsiz paket/demo süresi), B-MF-01 (platform şirketinin gelir-gider kaydı). Fiyat ve
+  faturalama modeli belirlenmeden veri modeli kurulmadı.

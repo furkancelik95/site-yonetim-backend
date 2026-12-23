@@ -1,5 +1,6 @@
 """Endeks değerleri — servis isteği 70 (Yazılım Dokümanı 15.3, SAT-06). **Yalnız platform
-yöneticisi; başkası 404.**
+ekibi; başkası 404.** Ekip içinde `platform.index_values.manage` (platform yöneticisi, muhasebe)
+yoksa 403.
 
 TÜİK'in açıkladığı yıllık TÜFE / ÜFE değişimi (%) aylık girilir; tüm tesislerde sözleşme
 artışında kullanılır. Dönem geçmiş ya da bu ay olmalı; aynı dönem yeniden yazılabilir (düzeltme
@@ -14,14 +15,33 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from site_yonetim.api.deps import FactoryDep, PlatformAdminDep, SessionDep, TodayDep
+from site_yonetim.api.deps import (
+    CurrentUser,
+    FactoryDep,
+    PlatformActor,
+    SessionDep,
+    TodayDep,
+    require_platform,
+)
 from site_yonetim.api.schemas import Page, PageParams, Written
 from site_yonetim.api.v1.finance_ops_common import actor, form_error
 from site_yonetim.domain.members import FormFieldError
+from site_yonetim.domain.platform_team import PlatformPermission
 from site_yonetim.models import IndexValue
 from site_yonetim.services import contract_performance as svc
 
 router = APIRouter(prefix="/platform/index-values", tags=["platform"])
+
+
+async def _index_manager(
+    actor: Annotated[
+        PlatformActor, Depends(require_platform(PlatformPermission.INDEX_VALUES_MANAGE))
+    ],
+) -> CurrentUser:
+    return actor.current
+
+
+IndexManager = Annotated[CurrentUser, Depends(_index_manager)]
 
 
 class IndexValueOut(BaseModel):
@@ -50,7 +70,7 @@ class IndexMissingOut(BaseModel):
 
 @router.get("", summary="Endeks değerleri (dönem başına geçerli değer, yeniden eskiye)")
 async def list_index_values(
-    _: PlatformAdminDep, session: SessionDep, params: Annotated[PageParams, Depends()]
+    _: IndexManager, session: SessionDep, params: Annotated[PageParams, Depends()]
 ) -> Page[IndexValueOut]:
     latest = svc.latest_index_query().subquery()
     total = await session.scalar(select(func.count()).select_from(latest)) or 0
@@ -71,7 +91,7 @@ async def list_index_values(
 
 @router.get("/missing", summary="Eksik endeks uyarısı (30 gün içindeki artışlar)")
 async def missing_index_values(
-    _: PlatformAdminDep, factory: FactoryDep, today: TodayDep
+    _: IndexManager, factory: FactoryDep, today: TodayDep
 ) -> list[IndexMissingOut]:
     return [
         IndexMissingOut(period=m.period, contracts=m.contracts, sites=m.sites)
@@ -88,7 +108,7 @@ class IndexValueIn(BaseModel):
 async def put_index_value(
     period: str,
     body: IndexValueIn,
-    current: PlatformAdminDep,
+    current: IndexManager,
     session: SessionDep,
     today: TodayDep,
 ) -> Written[IndexValueOut]:

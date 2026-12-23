@@ -138,6 +138,8 @@ async def test_me_kullanici_bilgisi(api: httpx2.AsyncClient, user: User) -> None
         "full_name": "Ayşe YILMAZ",
         "kind": "staff",
         "is_platform_admin": False,
+        "platform_role": None,
+        "platform_permissions": [],
         "can_see_portfolio": False,
         "must_change_password": False,
         "consent_required": False,

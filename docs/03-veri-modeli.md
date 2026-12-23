@@ -9,7 +9,7 @@ Tablo ve sütun adları `snake_case`, İngilizce. Kullanıcıya görünen etiket
 | Birincil anahtar | `id UUID` — **zaman sıralı UUIDv7** önerilir (indeks yerelliği için). Python 3.14+ `uuid.uuid7()`, öncesi `uuid_utils` paketi |
 | Zaman damgası | Her tabloda `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `updated_at TIMESTAMPTZ NULL` |
 | Kiracı sütunu | **Kiracı tablolarında** `site_id UUID NOT NULL` + indeks. Aşağıda `[K]` ile işaretli |
-| Global tablolar | `[G]` ile işaretli — `site_id` yok: `plans`, `organizations`, `sites`, `users`, `organization_memberships`, `index_values` (endeks, SAT-06) |
+| Global tablolar | `[G]` ile işaretli — `site_id` yok: `plans`, `organizations`, `sites`, `users`, `organization_memberships`, `index_values` (endeks, SAT-06), `customer_meetings` (müşteri görüşmesi, B-PY-03) |
 | Para | `NUMERIC(18,2)`. Python'da `Decimal`. **Asla `float`/`REAL`/`DOUBLE`** |
 | Alan (m²) | `NUMERIC(10,2)` |
 | Ağırlık / oran | `NUMERIC(12,4)` (daire tipi ağırlığı, özel ağırlık, tüketim) |
@@ -51,6 +51,16 @@ Tablo ve sütun adları `snake_case`, İngilizce. Kullanıcıya görünen etiket
 | plan_id | UUID NULL → plans | |
 | fiscal_year_start_month | INT | varsayılan 1 |
 | iban, bank_name | TEXT NULL | |
+| contract_start_date, contract_end_date | DATE NULL | sözleşme (B-PY-06, göç 0051); bitiş ≥ başlangıç (CHECK `ck_sites_contract_dates`), `ix_sites_contract_end_date` |
+
+### `customer_meetings` [G] — müşteriyle görüşme (B-PY-03, göç 0051)
+| Sütun | Tip | Not |
+|---|---|---|
+| organization_id | UUID → organizations | `(organization_id, met_on)` indeksli |
+| met_on | DATE | bugünden sonra olamaz (uygulama) |
+| note | TEXT | 3–2000 (CHECK) |
+| next_meeting_on | DATE NULL | > `met_on` (CHECK); takvim müşterinin en son görüşmesindeki tarihi kullanır |
+| created_by_id, created_by_name | UUID NULL → users, TEXT | düzenleme/silme yok |
 
 ### `site_modules` [K]
 | Sütun | Tip | Not |
@@ -71,7 +81,8 @@ Tablo ve sütun adları `snake_case`, İngilizce. Kullanıcıya görünen etiket
 | full_name | TEXT | |
 | kind | TEXT | `staff` · `resident` |
 | is_active | BOOL | pasif kullanıcı giriş yapamaz ve hiçbir siteye erişemez |
-| is_platform_admin | BOOL | platform paneli erişimi — `05-yetki.md` §5 |
+| is_platform_admin | BOOL | platform ekibi üyesi (panel erişimi) — `05-yetki.md` §5 |
+| platform_role | TEXT NULL | `admin` · `support` · `developer` · `accounting` · `sales` (CHECK `ck_users_platform_role`, göç 0051); boş = yönetici (geriye uyum) — `05` §5a |
 | last_login_at | TIMESTAMPTZ NULL | |
 | failed_login_count, locked_until | INT, TIMESTAMPTZ NULL | 5 hatalı denemede 15 dk kilit |
 
@@ -987,6 +998,16 @@ Hepsi kiracı tablosu (RLS), denetim kaydında; silme yok (pasifleştirme / duru
 | `emergency_settings` | site başına: `retention_days` (30), `auto_purge` (false — K8) |
 | `emergency_info_cards` | site başına tek kart (JSONB: toplanma alanları, telefonlar, talimatlar, blok notları), her yayında `version` artar |
 | `transparency_reports` | dönem (`year`, `month`; reddedilmemiş rapor dönemde tekil), `status` `draft` · `pending` · `published` · `rejected`, donmuş `content` (kişi/bölüm yok), `scope`, onay talebi bağı |
+
+## 9c. Sakin geçmişi ve platform ekibi (göç 0051 — backend #101, #102)
+
+| Tablo / sütun | Not |
+|---|---|
+| `gate_logs` | yeni indeks `ix_gate_logs_site_unit (site_id, unit_id, at)` — sakinin "geçişlerim" listesi |
+| `support_tickets.kind` | `software` · `process` · `other` (CHECK `ck_support_tickets_kind`, varsayılan `process`) — A-DS-01 |
+| `support_tickets.assigned_to_id`, `assigned_to_name` | atanan platform personeli (UUID NULL → users) + ad kopyası; `ix_support_tickets_assigned` |
+| `support_assignments` [K] | destek personelinin siteye ataması (B-MF-03): `user_id` → users, `assigned_by_name`, `removed_at`, `removed_by_name`; etkin atama `(site_id, user_id)` kısmi tekil (`removed_at IS NULL`). Kayıt silinmez |
+| `users.platform_role`, `sites.contract_*`, `customer_meetings` | §1–2 |
 
 ## 10. Eksik ama gerekecek
 

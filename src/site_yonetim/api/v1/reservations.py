@@ -20,7 +20,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, not_, select
 
 from site_yonetim.api.deps import (
     CurrentUserDep,
@@ -30,7 +30,7 @@ from site_yonetim.api.deps import (
     TodayDep,
     require_module,
 )
-from site_yonetim.api.schemas import Money, Page, PageParams, Written
+from site_yonetim.api.schemas import MAX_PAGE_SIZE, Money, Page, PageParams, Written
 from site_yonetim.api.v1.finance_common import IdempotencyDep, commit_with_key, replayed
 from site_yonetim.api.v1.requests import form_error, rule_error
 from site_yonetim.core.errors import ApiError, ForbiddenError, NotFoundError
@@ -833,19 +833,55 @@ async def resident_availability(
 
 
 class ResidentReservationsOut(BaseModel):
-    reservations: list[ResidentReservationOut] = Field(description="son 30, yeniden eskiye")
-    waitlist: list[WaitlistEntryOut] = Field(description="açık bekleme kayıtları")
+    reservations: list[ResidentReservationOut] = Field(
+        description="bu sayfa (varsayılan ilk 30), yeniden eskiye"
+    )
+    waitlist: list[WaitlistEntryOut] = Field(description="açık bekleme kayıtları (sayfasız)")
+    total: int = Field(default=0, description="süzgece uyan bütün rezervasyonlar")
+    page: int = 1
+    page_size: int = RESIDENT_RECENT
+
+
+ACTIVE_RESERVATION = (
+    ReservationStatus.PENDING.value,
+    ReservationStatus.APPROVED.value,
+    ReservationStatus.CHECKED_IN.value,
+)
 
 
 @resident_router.get("/reservations", summary="Rezervasyonlarım ve bekleme listem")
-async def my_reservations(ctx: Resident, today: TodayDep) -> ResidentReservationsOut:
+async def my_reservations(
+    ctx: Resident,
+    today: TodayDep,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = RESIDENT_RECENT,
+    period: Annotated[
+        Literal["upcoming", "past"] | None,
+        Query(
+            description="upcoming: bugün ya da sonrası, bekleyen/onaylı/giriş yapılmış · past: "
+            "diğerleri (geçmiş, iptal, ret, gelmedi) · boş: hepsi"
+        ),
+    ] = None,
+) -> ResidentReservationsOut:
+    """Geçmiş sayfalı (A-SK-04): parametresiz çağrı eskisi gibi en yeni 30'u döner; `total`,
+    `page`, `page_size` ile sonraki sayfalar istenir."""
     units = await _my_units(ctx, today)
+    query = select(Reservation).where(Reservation.unit_id.in_(units))
+    upcoming = and_(Reservation.status.in_(ACTIVE_RESERVATION), Reservation.date >= today)
+    if period == "upcoming":
+        query = query.where(upcoming)
+    elif period == "past":
+        query = query.where(not_(upcoming))
+    total = (
+        await ctx.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+        if units
+        else 0
+    )
     rows = list(
         await ctx.session.scalars(
-            select(Reservation)
-            .where(Reservation.unit_id.in_(units))
-            .order_by(Reservation.starts_at.desc())
-            .limit(RESIDENT_RECENT)
+            query.order_by(Reservation.starts_at.desc(), Reservation.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
         )
     ) if units else []  # fmt: skip
     waits = list(
@@ -866,6 +902,9 @@ async def my_reservations(ctx: Resident, today: TodayDep) -> ResidentReservation
             for out in await _reservations_out(ctx, rows)
         ],
         waitlist=await _waitlist_out(ctx, waits),
+        total=total,
+        page=page,
+        page_size=page_size,
     )
 
 

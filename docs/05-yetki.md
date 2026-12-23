@@ -194,6 +194,38 @@ birleşimi, `scoped_permissions` sınırı taşır.
 - Müşteri paneline destek amaçlı girmek **ayrı bir yetki** olacak ve her giriş denetim kaydına
   geçecek — henüz tasarlanmadı (`12-acik-kararlar.md`).
 
+### 5a. Platform ekibi rolleri (backend #102 — B-PY-01, B-MF-02/03; 23.12.2026)
+
+`is_platform_admin = true` artık **platform ekibi üyesi** demektir; ne yapabileceğini
+`users.platform_role` belirler. Rol **boşsa yönetici** sayılır (eski kayıtlar ve testler geriye
+uyumlu; göç mevcut üyeleri `admin` yapar). Uçlar rol adına değil **izne** bakar
+(`domain/platform_team.py`); izin yoksa **403**, ekip üyesi değilse yine **404**.
+
+| İzin | Ne verir |
+|---|---|
+| `platform.admin` | tam yetki (eski "platform yöneticisi" uçları: site düzenleme vb.) |
+| `platform.overview.read` | platform özeti, plan listesi |
+| `platform.customers.read` · `platform.customers.manage` | müşteri ayrıntısı, sözleşmeler, görüşmeler · müşteri/site açma, plan değiştirme, sözleşme ve görüşme yazma |
+| `platform.support.tickets` | destek biletleri, yanıt, destek oturumu talebi, sakin olarak görüntüleme |
+| `platform.support.all_sites` | biletleri bütün sitelerde görür (yoksa yalnız atandığı siteler) |
+| `platform.support.assign` | bileti personele atar |
+| `platform.knowledge.manage` | bilgi bankası yönetimi |
+| `platform.index_values.manage` | endeks değerleri (TÜFE/ÜFE) |
+| `platform.users.manage` | ekip üyesi açma (davetle), rol, pasifleştirme, site ataması |
+
+| Rol | İzinler |
+|---|---|
+| Yönetici (`admin`) | hepsi |
+| Destek (`support`) | özet, biletler, bilgi bankası — **site kapsamlı**: yalnız atandığı sitelerin ve kendisine atanmış biletleri görür; destek oturumunu yalnız atandığı site için ister |
+| Yazılım geliştirici (`developer`) | özet, biletler (yalnız `software` türü), bütün siteler |
+| Muhasebe (`accounting`) | özet, müşteri okuma, endeks değerleri |
+| Satış (`sales`) | özet, müşteri okuma ve yazma |
+
+- Yeni ekip üyesi **davetle** açılır (P16c); parola yanıtta dönmez.
+- Kendi rolünü/erişimini değiştiremez; son etkin yönetici düşürülemez.
+- Hiçbir rol müşterinin borç/sakin verisini görmez; destek oturumu kuralı (K12) aynen geçerli.
+- `GET /me` → `platform_role`, `platform_permissions` (menü buna göre).
+
 ## 6. Sakin
 
 - `users.kind = resident`, sitede `role = Sakin` üyeliği, üyelikte **`person_id` dolu**.

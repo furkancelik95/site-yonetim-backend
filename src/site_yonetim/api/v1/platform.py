@@ -1,7 +1,9 @@
-"""Platform uçları — docs/06 §2.2. **Yalnız platform yöneticisi; başkası 404.**
+"""Platform uçları — docs/06 §2.2. **Yalnız platform ekibi; başkası 404.** Ekip içinde rolün
+izni yoksa 403 (B-MF-02): özet ve planlar `platform.overview.read`, müşteri/site açma, plan
+değişikliği `platform.customers.manage`; ayrı izne bağlanmamış işler `platform.admin`.
 
-Platform yöneticisi müşterilerin borç/sakin verisini görmez; burada yalnız müşteri, site ve
-plan yönetimi vardır (docs/05 §5).
+Platform ekibi müşterilerin borç/sakin verisini görmez; burada yalnız müşteri, site ve plan
+yönetimi vardır (docs/05 §5).
 """
 
 import datetime as dt
@@ -17,9 +19,11 @@ from site_yonetim.api.deps import (
     ChannelsDep,
     FactoryDep,
     NowDep,
+    PlatformActor,
     PlatformAdminDep,
     SessionDep,
     SettingsDep,
+    require_platform,
 )
 from site_yonetim.api.schemas import Page, PageParams, Written
 from site_yonetim.api.v1.members import MemberInvitationOut, _invitation, _inviter
@@ -28,12 +32,14 @@ from site_yonetim.db.tenancy import site_scope
 from site_yonetim.domain.access import Permission
 from site_yonetim.domain.members import FormFieldError
 from site_yonetim.domain.modules import ORGANIZATION_PLAN_MODULE, ModuleKey, PlanScope, plan_scope
+from site_yonetim.domain.platform_team import PlatformPermission
 from site_yonetim.domain.roles import RoleRuleError
 from site_yonetim.domain.site_lifecycle import (
     SiteLifecycleError,
     can_delete,
     check_opening_modules,
 )
+from site_yonetim.domain.support import SUPPORT_TIER_LABELS, SupportTier
 from site_yonetim.domain.text import tr_lower
 from site_yonetim.domain.validation import (
     normalize_email_address,
@@ -55,6 +61,12 @@ from site_yonetim.services.provisioning import (
 from site_yonetim.services.sites import available_modules
 
 router = APIRouter(prefix="/platform", tags=["platform"])
+OverviewReader = Annotated[
+    PlatformActor, Depends(require_platform(PlatformPermission.OVERVIEW_READ))
+]
+CustomerManager = Annotated[
+    PlatformActor, Depends(require_platform(PlatformPermission.CUSTOMERS_MANAGE))
+]
 
 
 def _rule_error(exc: PlatformRuleError | ProvisioningError) -> ApiError:
@@ -132,7 +144,7 @@ def _site_usage(u: portfolio.SiteUsage) -> SiteUsageOut:
 
 @router.get("/overview", summary="Platform özeti (yalnız kullanım ölçüsü)")
 async def overview(
-    _: PlatformAdminDep, factory: FactoryDep, params: Annotated[PageParams, Depends()]
+    _: OverviewReader, factory: FactoryDep, params: Annotated[PageParams, Depends()]
 ) -> OverviewOut:
     """Müşteri, site, bölüm sayıları ve tavanı aşan siteler. Borç ya da sakin verisi yok."""
     data = await portfolio.overview(factory)
@@ -179,6 +191,10 @@ class PlanOut(BaseModel):
         description="site: siteye atanır · organization: yönetim şirketi planı (portföy), "
         "siteye atanamaz"
     )
+    support_tier: SupportTier = Field(
+        description="destek seviyesi (A-PY-04): business_hours · critical_24_7 · full_24_7"
+    )
+    support_tier_label: str = Field(description='ör. "Kritik konularda 7/24 destek"')
 
 
 def _plan_filter(scope: PlanScope | None) -> list[ColumnElement[bool]]:
@@ -190,7 +206,7 @@ def _plan_filter(scope: PlanScope | None) -> list[ColumnElement[bool]]:
 
 @router.get("/plans", summary="Planlar")
 async def list_plans(
-    _: PlatformAdminDep,
+    _: OverviewReader,
     session: SessionDep,
     params: Annotated[PageParams, Depends()],
     scope: Annotated[
@@ -215,6 +231,8 @@ async def list_plans(
             max_storage_mb=p.max_storage_mb,
             scope=plan_scope(p.allowed_modules),
             allowed_modules=list(p.allowed_modules),
+            support_tier=SupportTier(p.support_tier),
+            support_tier_label=SUPPORT_TIER_LABELS[SupportTier(p.support_tier)],
         )
         for p in plans
     ]
@@ -266,7 +284,7 @@ class CustomerOut(BaseModel):
 
 @router.post("/customers", status_code=status.HTTP_201_CREATED, summary="Müşteri aç")
 async def create_customer_endpoint(
-    body: CustomerCreate, _: PlatformAdminDep, session: SessionDep, response: Response
+    body: CustomerCreate, _: CustomerManager, session: SessionDep, response: Response
 ) -> Written[CustomerOut]:
     try:
         created = await create_customer(
@@ -321,7 +339,7 @@ class CustomerSummaryOut(BaseModel):
 
 @router.patch("/customers/{organization_id}", summary="Müşteri adını düzenle")
 async def update_customer(
-    organization_id: uuid.UUID, body: CustomerPatch, _: PlatformAdminDep, session: SessionDep
+    organization_id: uuid.UUID, body: CustomerPatch, _: CustomerManager, session: SessionDep
 ) -> Written[CustomerSummaryOut]:
     org = await session.get(Organization, organization_id, with_for_update=True)
     if org is None:
@@ -463,7 +481,7 @@ def _opening_error(exc: SiteLifecycleError | FormFieldError) -> ApiError:
 @router.post("/sites", status_code=status.HTTP_201_CREATED, summary="Site aç")
 async def create_site_endpoint(
     body: SiteCreate,
-    current: PlatformAdminDep,
+    actor: CustomerManager,
     session: SessionDep,
     request: Request,
     settings: SettingsDep,
@@ -473,7 +491,9 @@ async def create_site_endpoint(
 ) -> Written[SiteCreatedOut]:
     """Adres eki (`slug`) kurala göre düzeltilir (docs/04 §11); düzeltildiyse yanıtta
     `slug_adjusted` ve mesajda kullanılan ek bildirilir. C-16: isteğe bağlı `modules` (plan
-    dışı modül açılamaz) ve `manager` (site yöneticisi daveti) aynı işlemde."""
+    dışı modül açılamaz) ve `manager` (site yöneticisi daveti) aynı işlemde. Yetki:
+    `customers.manage` platform izni (B-MF-02)."""
+    current = actor.current
     try:
         plan = await _require_site_plan(session, body.plan_id)
         enabled = (
@@ -612,7 +632,7 @@ class SitePlanUpdate(BaseModel):
 
 @router.patch("/sites/{site_id}/plan", summary="Sitenin planını değiştir")
 async def change_site_plan(
-    site_id: uuid.UUID, body: SitePlanUpdate, _: PlatformAdminDep, session: SessionDep
+    site_id: uuid.UUID, body: SitePlanUpdate, _: CustomerManager, session: SessionDep
 ) -> Written[SiteOut]:
     site = await session.get(Site, site_id)
     if site is None or site.deleted_at is not None:

@@ -39,12 +39,14 @@ from site_yonetim.domain.support import (
     MESSAGE_MAX,
     MESSAGE_MIN,
     REASON_MAX,
+    TICKET_KIND_LABELS,
     TICKET_PERMISSIONS,
     TITLE_MAX,
     TITLE_MIN,
     VIEW_AS_REASON_MIN,
     SupportSessionStatus,
     TicketCategory,
+    TicketKind,
     TicketPriority,
     TicketStatus,
     ViewAsStatus,
@@ -108,6 +110,11 @@ class SupportTicketIn(BaseModel):
     body: str = Field(min_length=BODY_MIN, max_length=BODY_MAX)
     category: TicketCategory
     priority: TicketPriority
+    kind: TicketKind = Field(
+        default=TicketKind.PROCESS,
+        description="software: yazılım hatası/geliştirme · process: süreç desteği · other "
+        "(A-DS-01); boşsa process",
+    )
     context: TicketContextIn = Field(default_factory=TicketContextIn)
 
     @field_validator("title", "body", mode="before")
@@ -179,6 +186,8 @@ class SupportTicketOut(BaseModel):
     site_slug: str
     site_name: str
     category: TicketCategory
+    kind: TicketKind = Field(description="software · process · other (A-DS-01)")
+    kind_label: str
     priority: TicketPriority
     title: str
     context: TicketContextOut
@@ -191,6 +200,10 @@ class SupportTicketOut(BaseModel):
     sla: TicketSlaOut
     support_tier: str = Field(description="business_hours · critical_24_7 · full_24_7")
     on_call: bool = Field(description="kritik bilet nöbet hattına düştü (paket 7/24 ise)")
+    assigned_to_id: uuid.UUID | None = Field(
+        description="biletle ilgilenen destek personeli (sitenin atanmış personeli; B-MF-03)"
+    )
+    assigned_to_name: str | None
 
 
 class SupportTicketPage(Page[SupportTicketOut]):
@@ -214,6 +227,8 @@ def ticket_out(
         site_slug=site.slug,
         site_name=site.name,
         category=TicketCategory(ticket.category),
+        kind=TicketKind(ticket.kind),
+        kind_label=TICKET_KIND_LABELS[TicketKind(ticket.kind)],
         priority=TicketPriority(ticket.priority),
         title=ticket.title,
         context=TicketContextOut(
@@ -246,6 +261,8 @@ def ticket_out(
         ),
         support_tier=ticket.support_tier,
         on_call=ticket.on_call,
+        assigned_to_id=ticket.assigned_to_id,
+        assigned_to_name=ticket.assigned_to_name,
     )
 
 
@@ -263,11 +280,14 @@ async def list_tickets(
     paging: Paging,
     now: NowDep,
     status_: Annotated[TicketStatus | None, Query(alias="status")] = None,
+    kind: Annotated[TicketKind | None, Query(description="tür süzgeci (A-DS-01)")] = None,
 ) -> SupportTicketPage:
     """`summary` açık biletlerin SLA özeti (veritabanında; sayfa ve süzgeçten bağımsız)."""
     query = select(SupportTicket)
     if status_ is not None:
         query = query.where(SupportTicket.status == status_.value)
+    if kind is not None:
+        query = query.where(SupportTicket.kind == kind.value)
     total = await ctx.session.scalar(select(func.count()).select_from(query.subquery()))
     rows = list(
         await ctx.session.scalars(
@@ -301,6 +321,7 @@ async def create_ticket(
         body=body.body,
         category=body.category,
         priority=body.priority,
+        kind=body.kind,
         path=body.context.path,
         app_version=body.context.app_version,
         user_agent=body.context.user_agent,
