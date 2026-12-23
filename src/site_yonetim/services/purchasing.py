@@ -197,15 +197,19 @@ async def vendor_categories(session: AsyncSession) -> list[VendorCategory]:
         select(Vendor.category, func.count())
         .where(Vendor.category.is_not(None), Vendor.category != "")
         .group_by(Vendor.category)
-        .order_by(func.count().desc(), Vendor.category)
+    )
+    # Eşit sayıda yazımlar arasında seçim veritabanının sıralama ayarına (collation) bırakılmaz:
+    # C'de "Asansör" önce, en_US.utf8'de "asansör" önce gelir. Satır sayısı yalnız farklı yazım
+    # kadar; sıra Python'un kod noktası karşılaştırmasıyla sabit (büyük harfli yazım önce).
+    ordered = sorted(
+        ((name, int(count)) for name, count in rows if name is not None),
+        key=lambda row: (-row[1], row[0]),
     )
     merged: dict[str, tuple[str, int]] = {}
-    for name, count in rows:
-        if name is None:  # pragma: no cover — sorguda süzüldü
-            continue
+    for name, count in ordered:
         key = ascii_fold(" ".join(name.split()))
         first, total = merged.get(key, (name, 0))
-        merged[key] = (first, total + int(count))
+        merged[key] = (first, total + count)
     return sorted(
         (VendorCategory(name, count) for name, count in merged.values()),
         key=lambda c: ascii_fold(c.name),
