@@ -111,7 +111,8 @@ async def test_3_10_ters_kayittan_sonra_siradaki_donem_ayni_ay(world: World) -> 
     preview = (await world.get("/charge-runs/preview")).json()
     assert preview["period"] == "09/2026"
     assert preview["charge_date"] == "2026-09-01"
-    assert preview["due_date"] == "2026-09-10"
+    # 10.09 bugünden (30.09) önce: vade günü kuralıyla ileri alınır (C-11)
+    assert (preview["due_date"], preview["default_due_date"]) == ("2026-10-10", "2026-09-10")
     assert preview["already_charged"] is False
     assert (await post_run(world, "2026-09-01")).status_code == 201  # yeniden kesilebilir
 

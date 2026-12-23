@@ -38,6 +38,7 @@ from site_yonetim.domain.charging.periods import (
     YearMonth,
     already_posted_message,
     charge_description,
+    default_due_date,
     due_date_for,
     is_item_due,
     next_period,
@@ -241,10 +242,16 @@ async def _items(
     charged = await _charged_item_ids(session, one_time)
     due: list[ItemData] = []
     skipped: list[str] = []
+    # C-10: başlangıç ayı yalnız projenin mali yılındaki dönemlerde geçerli (docs/12).
+    start_month = plan.start_month if period.year == plan.fiscal_year else 1
     for item, payer in rows:
         frequency = Frequency(item.frequency)
         if not is_item_due(
-            frequency, period, fiscal_year=plan.fiscal_year, charged_before=item.id in charged
+            frequency,
+            period,
+            fiscal_year=plan.fiscal_year,
+            charged_before=item.id in charged,
+            start_month=plan.start_month,
         ):
             skipped.append(item.name)
             continue
@@ -260,6 +267,7 @@ async def _items(
                 scope_block_ids=frozenset(item.scope_block_ids or ()),
                 scope_unit_type_ids=frozenset(item.scope_unit_type_ids or ()),
                 scope_usage=item.scope_usage,
+                start_month=start_month,
             )
         )
     return due, skipped
@@ -278,6 +286,8 @@ class PreparedRun:
     not_due_items: list[str]  # takvim gereği bu dönem kesilmeyen kalemler
     source: ChargeSource = ChargeSource.BUDGET_PLAN
     proration: Proration = Proration.DAY
+    # C-11: varsayılan son ödeme bugünden önceye düştüyse ileri alındı; asıl varsayılan tarih
+    due_date_shifted_from: date | None = None
 
 
 async def _input_items(
@@ -313,9 +323,15 @@ async def prepare(
     *,
     charge_date: date | None = None,
     due_date: date | None = None,
+    shift_past_due: bool = False,
 ) -> PreparedRun:
     """Önizleme; `charge_date` verilmezse sıradaki dönemin 1'i (docs/04 §7.2), `due_date`
-    verilmezse dönemin vade günü (K25, finans parametresi `due_day`, varsayılan 10)."""
+    verilmezse dönemin vade günü (K25, finans parametresi `due_day`, varsayılan 10).
+
+    `shift_past_due` (yöneticinin önizlemesi, C-11): varsayılan vade bugünden önceye düşüyorsa
+    vade günü kuralıyla ileri alınır; ekran bu tarihi kaydetmeye gönderir. Elle verilen
+    `due_date`'e dokunulmaz; vadesiz kaydetme, otomatik takvim ve demo verisi K25 varsayılanıyla
+    çalışır (geriye uyum)."""
     from site_yonetim.services import finance_params
 
     if charge_date is None:
@@ -324,7 +340,13 @@ async def prepare(
     else:
         period = YearMonth.of(charge_date)
     params = await finance_params.params_at(session, period)
-    due_date = due_date or due_date_for(charge_date, int(params["due_day"]))
+    shifted_from: date | None = None
+    if due_date is None:
+        due_day = int(params["due_day"])
+        if shift_past_due:
+            due_date, shifted_from = default_due_date(charge_date, due_day, today)
+        else:
+            due_date = due_date_for(charge_date, due_day)
     if due_date < charge_date:
         raise FinanceRuleError(
             "due_before_charge", "Vade tarihi tahakkuk tarihinden önce olamaz.", field="due_date"
@@ -345,7 +367,15 @@ async def prepare(
         proration=proration,
     )
     return PreparedRun(
-        period, charge_date, due_date, plan, build_preview(data), not_due, source, proration
+        period,
+        charge_date,
+        due_date,
+        plan,
+        build_preview(data),
+        not_due,
+        source,
+        proration,
+        shifted_from,
     )
 
 

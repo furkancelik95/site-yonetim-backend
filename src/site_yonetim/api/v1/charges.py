@@ -43,7 +43,7 @@ from site_yonetim.domain.charging.engine import (
     PreviewLine,
     WarningKind,
 )
-from site_yonetim.domain.charging.periods import YearMonth
+from site_yonetim.domain.charging.periods import YearMonth, due_shift_note
 from site_yonetim.domain.finance import (
     AllocationKind,
     ChargeRunStatus,
@@ -178,6 +178,15 @@ class PreviewOut(BaseModel):
     month: int
     charge_date: date
     due_date: date
+    due_date_shifted: bool = Field(
+        default=False,
+        description="C-11: varsayılan son ödeme bugünden önceye düştüğü için vade günü kuralıyla "
+        "ileri alındı (kaydederken aynı tarih kullanılır)",
+    )
+    default_due_date: date | None = Field(
+        default=None, description="ileri alındıysa asıl (geçmişte kalan) varsayılan tarih"
+    )
+    due_date_note: str | None = Field(default=None, description="ileri alındıysa açıklama")
     already_charged: bool = Field(description="bu dönemin geçerli koşusu var; kaydetmek 409 döner")
     source: ChargeSource = Field(description="K23 tahakkuk kaynağı (finans parametresi)")
     proration: Proration = Field(description="K9 kıst yöntemi (finans parametresi)")
@@ -210,10 +219,13 @@ async def preview(
     ] = None,
 ) -> PreviewOut:
     try:
-        prepared = await svc.prepare(ctx.session, today, charge_date=charge_date, due_date=due_date)
+        prepared = await svc.prepare(
+            ctx.session, today, charge_date=charge_date, due_date=due_date, shift_past_due=True
+        )
     except FinanceRuleError as exc:
         raise finance_error(exc) from exc
     result = prepared.preview
+    shifted = prepared.due_date_shifted_from
     period_row = await ctx.session.scalar(
         select(Period.id).where(
             Period.year == prepared.period.year, Period.month == prepared.period.month
@@ -228,6 +240,9 @@ async def preview(
         month=prepared.period.month,
         charge_date=prepared.charge_date,
         due_date=prepared.due_date,
+        due_date_shifted=shifted is not None,
+        default_due_date=shifted,
+        due_date_note=due_shift_note(shifted, prepared.due_date) if shifted else None,
         already_charged=already,
         source=prepared.source,
         proration=prepared.proration,
@@ -322,7 +337,9 @@ async def preview_diff(
 ) -> ChargeDiffOut:
     """Salt okuma; eşik üstü artan/azalan, yeni ve bu dönem olmayan hesaplar (FIN-05)."""
     try:
-        prepared = await svc.prepare(ctx.session, today, charge_date=charge_date, due_date=due_date)
+        prepared = await svc.prepare(
+            ctx.session, today, charge_date=charge_date, due_date=due_date, shift_past_due=True
+        )
     except FinanceRuleError as exc:
         raise finance_error(exc) from exc
     return _diff_out(await charge_diff.report(ctx.session, prepared))

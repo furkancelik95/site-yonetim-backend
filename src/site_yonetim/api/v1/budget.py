@@ -2,6 +2,8 @@
 
 Okuma `finance.read`, değiştirme `finance.budget.manage`. Kalemler yalnız taslakta değişir;
 tebliğ → 7 gün itiraz → kesinleşme. Kesinleşmiş proje değiştirilemez (409).
+Red (B-IP-04) gerekçeyle; revizyon (B-IP-03) yeni sürüm açar, kalemleri taşır. Başlangıç ayı
+(C-10): yıllık tutar başlangıç ayından yıl sonuna kalan aylara bölünür.
 """
 
 import uuid
@@ -21,6 +23,7 @@ from site_yonetim.domain.charging.periods import period_amount
 from site_yonetim.domain.finance import (
     AllocationKind,
     AreaBasis,
+    BudgetRejectReason,
     BudgetStatus,
     ExpenseCategoryKind,
     FinanceRuleError,
@@ -142,9 +145,28 @@ class BudgetPlanOut(BaseModel):
     finalize_request_id: uuid.UUID | None = Field(
         default=None, description="'Bütçe' onayına giden kesinleştirme talebi (D-16)"
     )
+    start_month: int = Field(
+        default=1,
+        description="C-10: mali yılın ilk kesim ayı (1–12); yıllık tutar kalan aylara bölünür",
+    )
+    version: int = Field(default=1, description="B-IP-03: revizyon sürümü (ilk proje 1)")
+    previous_plan_id: uuid.UUID | None = Field(default=None, description="önceki sürüm")
+    next_plan_id: uuid.UUID | None = Field(default=None, description="bu sürümün revizyonu")
+    rejected_on: date | None = None
+    rejection_reason: BudgetRejectReason | None = Field(
+        default=None,
+        description="B-IP-04: mistake (sehven) · wrong_entry (yanlış giriş) · resident_objection "
+        "(sakin itirazı) · other",
+    )
+    rejection_note: str | None = None
 
     @classmethod
-    def of(cls, plan: BudgetPlan, total: tuple[Decimal, int] | None = None) -> BudgetPlanOut:
+    def of(
+        cls,
+        plan: BudgetPlan,
+        total: tuple[Decimal, int] | None = None,
+        next_plan_id: uuid.UUID | None = None,
+    ) -> BudgetPlanOut:
         amount, count = total or (ZERO, 0)
         return cls(
             id=plan.id,
@@ -157,6 +179,15 @@ class BudgetPlanOut(BaseModel):
             total_annual_amount=amount,
             item_count=count,
             finalize_request_id=plan.finalize_request_id,
+            start_month=plan.start_month,
+            version=plan.version,
+            previous_plan_id=plan.previous_plan_id,
+            next_plan_id=next_plan_id,
+            rejected_on=plan.rejected_on,
+            rejection_reason=(
+                BudgetRejectReason(plan.rejection_reason) if plan.rejection_reason else None
+            ),
+            rejection_note=plan.rejection_note,
         )
 
 
@@ -169,7 +200,8 @@ class BudgetItemOut(BaseModel):
     annual_amount: Money
     period_amount: Money = Field(
         description="ilk kesimdeki tutar: yıllık tutar dönemlere `distribute` ile bölünür, kuruş "
-        "farkı ilk dönemlere (yıllık toplam korunur, D-5)"
+        "farkı ilk dönemlere (yıllık toplam korunur, D-5). Başlangıç ayı varsa (C-10) kalan "
+        "aylara bölünür"
     )
     frequency: Frequency
     scope_kind: ScopeKind
@@ -179,7 +211,7 @@ class BudgetItemOut(BaseModel):
     sort_order: int
 
     @classmethod
-    def of(cls, item: BudgetItem) -> BudgetItemOut:
+    def of(cls, item: BudgetItem, start_month: int = 1) -> BudgetItemOut:
         frequency = Frequency(item.frequency)
         return cls(
             id=item.id,
@@ -188,7 +220,7 @@ class BudgetItemOut(BaseModel):
             charge_type_id=item.charge_type_id,
             allocation_rule_id=item.allocation_rule_id,
             annual_amount=item.annual_amount,
-            period_amount=period_amount(item.annual_amount, frequency),
+            period_amount=period_amount(item.annual_amount, frequency, start_month, start_month),
             frequency=frequency,
             scope_kind=ScopeKind(item.scope_kind),
             scope_block_ids=item.scope_block_ids or [],
@@ -205,14 +237,17 @@ class BudgetPlanDetail(BudgetPlanOut):
 async def _detail(ctx: SiteContext, plan: BudgetPlan) -> BudgetPlanDetail:
     items = await svc.plan_items(ctx.session, plan.id)
     total = sum((i.annual_amount for i in items), ZERO)
+    successor = (await svc.successors(ctx.session, [plan.id])).get(plan.id)
     return BudgetPlanDetail(
-        **BudgetPlanOut.of(plan, (total, len(items))).model_dump(),
-        items=[BudgetItemOut.of(i) for i in items],
+        **BudgetPlanOut.of(
+            plan, (total, len(items)), successor[0] if successor else None
+        ).model_dump(),
+        items=[BudgetItemOut.of(i, plan.start_month) for i in items],
     )
 
 
-async def _plan(ctx: SiteContext, plan_id: uuid.UUID) -> BudgetPlan:
-    plan = await svc.get_plan(ctx.session, plan_id)
+async def _plan(ctx: SiteContext, plan_id: uuid.UUID, *, lock: bool = False) -> BudgetPlan:
+    plan = await svc.get_plan(ctx.session, plan_id, lock=lock)
     if plan is None:
         raise NotFoundError("İşletme projesi bulunamadı.")
     return plan
@@ -231,8 +266,12 @@ async def list_plans(ctx: FinanceRead, paging: Paging) -> Page[BudgetPlanOut]:
         )
     )
     totals = await svc.plan_totals(session, [p.id for p in plans])
+    nexts = await svc.successors(session, [p.id for p in plans])
     return Page(
-        items=[BudgetPlanOut.of(p, totals.get(p.id)) for p in plans],
+        items=[
+            BudgetPlanOut.of(p, totals.get(p.id), nexts[p.id][0] if p.id in nexts else None)
+            for p in plans
+        ],
         page=paging.page,
         page_size=paging.page_size,
         total=total,
@@ -259,18 +298,138 @@ async def get_plan(plan_id: uuid.UUID, ctx: FinanceRead) -> BudgetPlanDetail:
 class BudgetPlanCreate(BaseModel):
     fiscal_year: int = Field(ge=2000, le=2100)
     name: str = Field(min_length=2, max_length=120)
+    start_month: int = Field(
+        default=1, ge=1, le=12, description="C-10: yıl ortasında başlayan sitede ilk kesim ayı"
+    )
+
+
+def _start_note(plan: BudgetPlan) -> str:
+    if plan.start_month == 1:
+        return ""
+    remaining = 13 - plan.start_month
+    return (
+        f" Başlangıç ayı {plan.start_month:02d}/{plan.fiscal_year}: yıllık tutarlar kalan "
+        f"{remaining} aya bölünür."
+    )
 
 
 @router.post("/budget-plans", status_code=status.HTTP_201_CREATED, summary="Taslak proje oluştur")
 async def create_plan(ctx: BudgetManage, body: BudgetPlanCreate) -> Written[BudgetPlanDetail]:
     try:
-        plan = await svc.create_plan(ctx.session, fiscal_year=body.fiscal_year, name=body.name)
+        plan = await svc.create_plan(
+            ctx.session,
+            fiscal_year=body.fiscal_year,
+            name=body.name,
+            start_month=body.start_month,
+        )
     except FinanceRuleError as exc:
         raise finance_error(exc) from exc
     await ctx.session.commit()
     return Written(
         data=await _detail(ctx, plan),
-        message=f"{plan.fiscal_year} işletme projesi taslağı oluşturuldu.",
+        message=f"{plan.fiscal_year} işletme projesi taslağı oluşturuldu.{_start_note(plan)}",
+    )
+
+
+class BudgetPlanPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    start_month: int | None = Field(
+        default=None, ge=1, le=12, description="C-10: ilk kesim ayı (1–12)"
+    )
+
+
+@router.patch("/budget-plans/{plan_id}", summary="Taslağın adı / başlangıç ayı (yalnız taslakta)")
+async def update_plan(
+    plan_id: uuid.UUID, ctx: BudgetManage, body: BudgetPlanPatch
+) -> Written[BudgetPlanDetail]:
+    plan = await _plan(ctx, plan_id, lock=True)
+    try:
+        await svc.update_plan(ctx.session, plan, name=body.name, start_month=body.start_month)
+    except FinanceRuleError as exc:
+        raise finance_error(exc) from exc
+    await ctx.session.commit()
+    return Written(
+        data=await _detail(ctx, plan), message=f"'{plan.name}' güncellendi.{_start_note(plan)}"
+    )
+
+
+REJECT_LABELS = {
+    BudgetRejectReason.MISTAKE: "sehven",
+    BudgetRejectReason.WRONG_ENTRY: "yanlış giriş",
+    BudgetRejectReason.RESIDENT_OBJECTION: "sakin itirazı",
+    BudgetRejectReason.OTHER: "diğer",
+}
+
+
+class BudgetPlanRejectIn(BaseModel):
+    reason: BudgetRejectReason = Field(
+        description="mistake (sehven) · wrong_entry (yanlış giriş) · resident_objection (sakin "
+        "itirazı) · other"
+    )
+    note: str = Field(min_length=3, max_length=500, description="açıklama (zorunlu)")
+
+
+@router.post(
+    "/budget-plans/{plan_id}/reject",
+    summary="Reddet (taslak ya da tebliğ edilmiş; gerekçe zorunlu)",
+    responses={409: {"description": "Kesinleşmiş / zaten reddedilmiş / onay bekliyor"}},
+)
+async def reject_plan(
+    plan_id: uuid.UUID, ctx: BudgetManage, body: BudgetPlanRejectIn, today: TodayDep
+) -> Written[BudgetPlanDetail]:
+    plan = await _plan(ctx, plan_id, lock=True)
+    try:
+        await svc.reject(ctx.session, plan, reason=body.reason, note=body.note, today=today)
+    except FinanceRuleError as exc:
+        raise finance_error(exc) from exc
+    await ctx.session.commit()
+    return Written(
+        data=await _detail(ctx, plan),
+        message=f"'{plan.name}' reddedildi ({REJECT_LABELS[body.reason]}). Düzeltmek için revize "
+        "edin; kalemler yeni sürüme taşınır.",
+    )
+
+
+class BudgetPlanReviseIn(BaseModel):
+    name: str | None = Field(
+        default=None, min_length=2, max_length=120, description="boşsa önceki sürümün adı"
+    )
+    start_month: int | None = Field(
+        default=None, ge=1, le=12, description="boşsa önceki sürümün başlangıç ayı"
+    )
+
+
+@router.post(
+    "/budget-plans/{plan_id}/revise",
+    status_code=status.HTTP_201_CREATED,
+    summary="Revize et: yeni sürüm (taslak) açılır, kalemler taşınır",
+    responses={
+        409: {
+            "description": "Taslak / tebliğ edilmiş / yerini yenisine bırakmış / zaten "
+            "revize edilmiş"
+        }
+    },
+)
+async def revise_plan(
+    plan_id: uuid.UUID, ctx: BudgetManage, body: BudgetPlanReviseIn | None = None
+) -> Written[BudgetPlanDetail]:
+    plan = await _plan(ctx, plan_id, lock=True)
+    body = body or BudgetPlanReviseIn()
+    try:
+        new = await svc.revise(ctx.session, plan, name=body.name, start_month=body.start_month)
+    except FinanceRuleError as exc:
+        raise finance_error(exc) from exc
+    await ctx.session.commit()
+    detail = await _detail(ctx, new)
+    kept = (
+        " Eski sürüm kesinleşmiş kalır; yenisi kesinleşene kadar tahakkuklar ondan kesilir."
+        if plan.status == BudgetStatus.FINALIZED.value
+        else ""
+    )
+    return Written(
+        data=detail,
+        message=f"'{plan.name}' revize edildi: sürüm {new.version} taslak olarak açıldı, "
+        f"{detail.item_count} kalem taşındı. Tebliğ ve itiraz süreci baştan başlar.{kept}",
     )
 
 
